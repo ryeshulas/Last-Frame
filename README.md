@@ -33,6 +33,14 @@ Data (the SQLite history plus the extracted frames) lives in `./data`. Uploaded 
 | `MAX_PIN_ATTEMPTS` / `LOCKOUT_SECONDS` | `5` / `300` | Brute-force protection |
 | `FORWARDED_ALLOW_IPS` | `127.0.0.1` | Set this to your reverse proxy's IP so lockouts see the real client IPs |
 
+## PIN as a secret
+
+The compose file passes the PIN in with `PIN: "${PIN}"`. That way it works whether the PIN is a plain line in `.env` or a **secret** variable in Dockhand, which keeps secrets out of `.env` and injects them only at deploy time. Leading zeros are fine (`0123`).
+
+You can also use a file instead: a Docker secret mounted at `/run/secrets/pin`, or any path set in `PIN_FILE`.
+
+If the container exits, its log says why: the PIN was missing, it arrived masked as `***`, or it was the wrong length.
+
 ## Behind Nginx Proxy Manager
 
 Raise the upload limit for large videos. In the proxy host, open **Advanced** and add:

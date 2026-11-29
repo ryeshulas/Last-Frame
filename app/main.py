@@ -29,7 +29,16 @@ from PIL import Image
 DATA_DIR = Path(os.environ.get("DATA_DIR", "/data"))
 JOBS_DIR = DATA_DIR / "jobs"
 DB_PATH = DATA_DIR / "history.db"
-PIN = os.environ.get("PIN", "").strip()
+def _load_pin() -> tuple[str, str]:
+    """PIN from PIN_FILE / Docker secret file, else the PIN env var. Returns (pin, source)."""
+    for path in filter(None, [os.environ.get("PIN_FILE"), "/run/secrets/pin", "/run/secrets/PIN"]):
+        p = Path(path)
+        if p.is_file():
+            return p.read_text().strip().strip("'\""), path
+    return os.environ.get("PIN", "").strip().strip("'\""), "PIN env var"
+
+
+PIN, PIN_SOURCE = _load_pin()
 FRAME_COUNT = int(os.environ.get("FRAME_COUNT", "10"))
 KEEP_VIDEOS = os.environ.get("KEEP_VIDEOS", "false").lower() in ("1", "true", "yes")
 SESSION_HOURS = float(os.environ.get("SESSION_HOURS", "12"))
@@ -38,7 +47,13 @@ LOCKOUT_SECONDS = int(os.environ.get("LOCKOUT_SECONDS", "300"))
 COOKIE = "lf_session"
 
 if not re.fullmatch(r"\d{4}", PIN):
-    raise SystemExit("PIN environment variable must be exactly 4 digits (e.g. PIN=4821)")
+    if not PIN:
+        why = "it is empty or missing — if it's a secret in your stack manager, make sure it reaches the container (see README)"
+    elif set(PIN) == {"*"}:
+        why = "it arrived masked as '***' — your stack manager passed the redacted placeholder instead of the real value"
+    else:
+        why = f"got {len(PIN)} character(s), not 4 digits"
+    raise SystemExit(f"PIN from {PIN_SOURCE} must be exactly 4 digits (e.g. 0123): {why}")
 
 JOBS_DIR.mkdir(parents=True, exist_ok=True)
 

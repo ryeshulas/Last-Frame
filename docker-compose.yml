@@ -7,6 +7,12 @@ services:
     restart: unless-stopped
     ports:
       - "8789:8080"
-    env_file: .env
+    environment:
+      # Passed explicitly so it works whether PIN is a plain .env value or a
+      # secret your stack manager (e.g. Dockhand) injects at deploy time.
+      PIN: "${PIN}"
+    env_file:
+      - path: .env            # optional extras (FRAME_COUNT, KEEP_VIDEOS, ...)
+        required: false
     volumes:
       - ./data:/data          # history.db + extracted frames
