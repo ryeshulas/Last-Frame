@@ -276,7 +276,7 @@ def extract_last_frames(src: Path, out_dir: Path, duration: float | None, fps: f
         raise RuntimeError("Frame export failed:\n" + r.stderr[-800:])
     for f in files:  # small JPEG previews for the grid
         with Image.open(f) as im:
-            im.thumbnail((640, 640))
+            im.thumbnail((1280, 1280))
             im.convert("RGB").save(f.with_name(f.stem + "_thumb.jpg"), quality=82)
     return kept[: len(files)] if len(kept) >= len(files) else pts[skip:skip + len(files)]
 
