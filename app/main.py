@@ -1,0 +1,439 @@
+"""LastFrame — drop a video, grab one of its last 10 frames.
+
+Single-container FastAPI app. ffmpeg does the decoding, SQLite keeps history,
+a 4-digit PIN (from the PIN env var) guards everything.
+"""
+import hmac
+import io
+import json
+import os
+import re
+import secrets
+import shutil
+import sqlite3
+import subprocess
+import threading
+import time
+import uuid
+import zipfile
+from contextlib import contextmanager
+from pathlib import Path
+
+from fastapi import FastAPI, File, HTTPException, Request, UploadFile
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
+from itsdangerous import BadSignature, URLSafeTimedSerializer
+from PIL import Image
+
+# ---------------------------------------------------------------- config
+DATA_DIR = Path(os.environ.get("DATA_DIR", "/data"))
+JOBS_DIR = DATA_DIR / "jobs"
+DB_PATH = DATA_DIR / "history.db"
+PIN = os.environ.get("PIN", "").strip()
+FRAME_COUNT = int(os.environ.get("FRAME_COUNT", "10"))
+KEEP_VIDEOS = os.environ.get("KEEP_VIDEOS", "false").lower() in ("1", "true", "yes")
+SESSION_HOURS = float(os.environ.get("SESSION_HOURS", "12"))
+MAX_ATTEMPTS = int(os.environ.get("MAX_PIN_ATTEMPTS", "5"))
+LOCKOUT_SECONDS = int(os.environ.get("LOCKOUT_SECONDS", "300"))
+COOKIE = "lf_session"
+
+if not re.fullmatch(r"\d{4}", PIN):
+    raise SystemExit("PIN environment variable must be exactly 4 digits (e.g. PIN=4821)")
+
+JOBS_DIR.mkdir(parents=True, exist_ok=True)
+
+# Secret key: env var, else generated once and persisted so sessions survive restarts.
+_key_file = DATA_DIR / "secret.key"
+SECRET_KEY = os.environ.get("SECRET_KEY") or (
+    _key_file.read_text().strip() if _key_file.exists() else None
+)
+if not SECRET_KEY:
+    SECRET_KEY = secrets.token_urlsafe(48)
+    _key_file.write_text(SECRET_KEY)
+signer = URLSafeTimedSerializer(SECRET_KEY, salt="lastframe-session")
+
+STATIC = Path(__file__).parent / "static"
+app = FastAPI(title="LastFrame", docs_url=None, redoc_url=None, openapi_url=None)
+
+# ---------------------------------------------------------------- database
+@contextmanager
+def db():
+    conn = sqlite3.connect(DB_PATH)
+    conn.row_factory = sqlite3.Row
+    try:
+        yield conn
+        conn.commit()
+    finally:
+        conn.close()
+
+
+with db() as c:
+    c.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS jobs (
+            id TEXT PRIMARY KEY,
+            filename TEXT NOT NULL,
+            size_bytes INTEGER,
+            created_at REAL NOT NULL,
+            status TEXT NOT NULL,          -- processing | done | error
+            error TEXT,
+            duration REAL,
+            width INTEGER,
+            height INTEGER,
+            fps REAL,
+            codec TEXT,
+            total_frames INTEGER
+        );
+        CREATE TABLE IF NOT EXISTS frames (
+            job_id TEXT NOT NULL,
+            idx INTEGER NOT NULL,          -- 1..N, N = very last frame
+            pts REAL,
+            frame_number INTEGER,          -- estimated position in the video
+            downloads INTEGER DEFAULT 0,
+            last_download REAL,
+            PRIMARY KEY (job_id, idx)
+        );
+        """
+    )
+    # anything left "processing" from a crash/restart can't finish now
+    c.execute("UPDATE jobs SET status='error', error='Interrupted by restart' WHERE status='processing'")
+
+# ---------------------------------------------------------------- auth
+_fails: dict[str, list] = {}  # ip -> [count, locked_until]
+_fails_lock = threading.Lock()
+
+
+_global_fails: list[float] = []  # timestamps of recent wrong PINs from anyone
+GLOBAL_MAX = MAX_ATTEMPTS * 4    # ...within 10 minutes locks the login for everyone
+
+
+def client_ip(request: Request) -> str:
+    # uvicorn only rewrites this from X-Forwarded-For for IPs in FORWARDED_ALLOW_IPS
+    return request.client.host if request.client else "?"
+
+
+def is_authed(request: Request) -> bool:
+    token = request.cookies.get(COOKIE)
+    if not token:
+        return False
+    try:
+        signer.loads(token, max_age=int(SESSION_HOURS * 3600))
+        return True
+    except BadSignature:
+        return False
+
+
+OPEN_PATHS = {"/login", "/api/login", "/favicon.svg", "/healthz"}
+
+
+@app.middleware("http")
+async def require_pin(request: Request, call_next):
+    path = request.url.path
+    if path in OPEN_PATHS or path.startswith("/static/login"):
+        return await call_next(request)
+    if not is_authed(request):
+        if path.startswith("/api/"):
+            return JSONResponse({"detail": "PIN required"}, status_code=401)
+        return RedirectResponse("/login")
+    return await call_next(request)
+
+
+@app.get("/login")
+def login_page(request: Request):
+    if is_authed(request):
+        return RedirectResponse("/")
+    return FileResponse(STATIC / "login.html")
+
+
+@app.post("/api/login")
+async def login(request: Request):
+    ip = client_ip(request)
+    now = time.time()
+    with _fails_lock:
+        count, until = _fails.get(ip, [0, 0])
+        if until > now:
+            raise HTTPException(429, f"Too many attempts. Try again in {int(until - now)}s.")
+        _global_fails[:] = [t for t in _global_fails if now - t < 600]
+        if len(_global_fails) >= GLOBAL_MAX:
+            raise HTTPException(429, "Too many failed attempts overall. Try again in a few minutes.")
+    body = await request.json()
+    pin = str(body.get("pin", ""))
+    if hmac.compare_digest(pin.encode(), PIN.encode()):
+        with _fails_lock:
+            _fails.pop(ip, None)
+        resp = JSONResponse({"ok": True})
+        resp.set_cookie(
+            COOKIE, signer.dumps({"t": now}), max_age=int(SESSION_HOURS * 3600),
+            httponly=True, samesite="strict",
+            secure=request.headers.get("x-forwarded-proto", request.url.scheme) == "https",
+        )
+        return resp
+    with _fails_lock:
+        _global_fails.append(now)
+        count += 1
+        if count >= MAX_ATTEMPTS:
+            _fails[ip] = [0, now + LOCKOUT_SECONDS]
+            raise HTTPException(429, f"Too many attempts. Locked for {LOCKOUT_SECONDS // 60} min.")
+        _fails[ip] = [count, 0]
+    raise HTTPException(401, f"Wrong PIN ({MAX_ATTEMPTS - count} attempts left)")
+
+
+@app.post("/api/logout")
+def logout():
+    resp = JSONResponse({"ok": True})
+    resp.delete_cookie(COOKIE)
+    return resp
+
+
+# ---------------------------------------------------------------- ffmpeg work
+def probe(path: Path) -> dict:
+    out = subprocess.run(
+        ["ffprobe", "-v", "error", "-select_streams", "v:0",
+         "-show_entries", "stream=codec_name,width,height,avg_frame_rate,r_frame_rate,nb_frames:format=duration",
+         "-of", "json", str(path)],
+        capture_output=True, text=True, timeout=120,
+    )
+    if out.returncode != 0:
+        raise RuntimeError(out.stderr.strip() or "ffprobe failed — is this a video file?")
+    info = json.loads(out.stdout)
+    if not info.get("streams"):
+        raise RuntimeError("No video stream found in this file")
+    s = info["streams"][0]
+
+    def rate(v):
+        try:
+            n, d = v.split("/")
+            return float(n) / float(d) if float(d) else 0.0
+        except Exception:
+            return 0.0
+
+    fps = rate(s.get("avg_frame_rate", "0/0")) or rate(s.get("r_frame_rate", "0/0"))
+    duration = float(info.get("format", {}).get("duration") or 0)
+    nb = s.get("nb_frames")
+    return {
+        "codec": s.get("codec_name"),
+        "width": s.get("width"),
+        "height": s.get("height"),
+        "fps": round(fps, 3) if fps else None,
+        "duration": duration or None,
+        "total_frames": int(nb) if nb and str(nb).isdigit() else (round(duration * fps) if duration and fps else None),
+    }
+
+
+PTS_RE = re.compile(r"pts_time:\s*(-?[\d.]+)")
+
+
+def _tail_args(src: Path, window: float | None) -> list[str]:
+    # -sseof seeks relative to end of file; None = decode the whole video
+    seek = ["-sseof", f"-{window:.3f}"] if window else []
+    return ["ffmpeg", "-hide_banner", "-nostdin", "-v", "info", *seek, "-copyts", "-i", str(src)]
+
+
+def extract_last_frames(src: Path, out_dir: Path, duration: float | None, fps: float | None) -> list[float]:
+    """Return pts of the last FRAME_COUNT frames, written as frame_01.png .. frame_NN.png."""
+    # Pass 1: find a tail window that contains at least FRAME_COUNT frames (decode only, no writes).
+    window = max(2.0, (FRAME_COUNT * 3) / fps) if fps else 2.0
+    while True:
+        use_window = window if (duration is None or window < duration) else None
+        r = subprocess.run(
+            _tail_args(src, use_window) + ["-map", "0:v:0", "-vf", "showinfo", "-f", "null", "-"],
+            capture_output=True, text=True, timeout=1800,
+        )
+        pts = [float(m) for m in PTS_RE.findall(r.stderr)]
+        if len(pts) >= FRAME_COUNT or use_window is None:
+            break
+        window *= 3
+    if not pts:
+        raise RuntimeError("ffmpeg could not decode any frames:\n" + r.stderr[-800:])
+
+    # Pass 2: same seek, keep only the final N decoded frames.
+    skip = max(0, len(pts) - FRAME_COUNT)
+    r = subprocess.run(
+        _tail_args(src, use_window) + [
+            "-map", "0:v:0", "-vf", f"select='gte(n\\,{skip})',showinfo",
+            "-fps_mode", "passthrough", "-start_number", "1", str(out_dir / "frame_%02d.png"),
+        ],
+        capture_output=True, text=True, timeout=1800,
+    )
+    kept = [float(m) for m in PTS_RE.findall(r.stderr)]
+    files = sorted(out_dir.glob("frame_*.png"))
+    if not files:
+        raise RuntimeError("Frame export failed:\n" + r.stderr[-800:])
+    for f in files:  # small JPEG previews for the grid
+        with Image.open(f) as im:
+            im.thumbnail((640, 640))
+            im.convert("RGB").save(f.with_name(f.stem + "_thumb.jpg"), quality=82)
+    return kept[: len(files)] if len(kept) >= len(files) else pts[skip:skip + len(files)]
+
+
+def process_job(job_id: str, src: Path):
+    out_dir = JOBS_DIR / job_id
+    try:
+        meta = probe(src)
+        with db() as c:
+            c.execute(
+                "UPDATE jobs SET duration=?, width=?, height=?, fps=?, codec=?, total_frames=? WHERE id=?",
+                (meta["duration"], meta["width"], meta["height"], meta["fps"], meta["codec"], meta["total_frames"], job_id),
+            )
+        pts_list = extract_last_frames(src, out_dir, meta["duration"], meta["fps"])
+        n = len(pts_list)
+        with db() as c:
+            for i, pts in enumerate(pts_list, start=1):
+                fnum = None
+                if meta["total_frames"]:
+                    fnum = meta["total_frames"] - (n - i)   # 1-based, last frame = total
+                elif meta["fps"] and pts is not None:
+                    fnum = int(round(pts * meta["fps"])) + 1
+                c.execute("INSERT OR REPLACE INTO frames (job_id, idx, pts, frame_number) VALUES (?,?,?,?)",
+                          (job_id, i, pts, fnum))
+            c.execute("UPDATE jobs SET status='done' WHERE id=?", (job_id,))
+    except Exception as e:  # noqa: BLE001
+        with db() as c:
+            c.execute("UPDATE jobs SET status='error', error=? WHERE id=?", (str(e)[:2000], job_id))
+    finally:
+        if not KEEP_VIDEOS:
+            src.unlink(missing_ok=True)
+
+
+# ---------------------------------------------------------------- API
+def job_dict(row, frames=None) -> dict:
+    d = dict(row)
+    if frames is not None:
+        d["frames"] = [dict(f) for f in frames]
+    d["video_kept"] = any((JOBS_DIR / row["id"]).glob("source.*"))
+    return d
+
+
+@app.post("/api/upload")
+async def upload(file: UploadFile = File(...)):
+    job_id = uuid.uuid4().hex[:12]
+    job_dir = JOBS_DIR / job_id
+    job_dir.mkdir(parents=True)
+    ext = Path(file.filename or "video").suffix.lower()[:10] or ".bin"
+    src = job_dir / f"source{ext}"
+    with src.open("wb") as fh:
+        shutil.copyfileobj(file.file, fh, length=4 * 1024 * 1024)
+    with db() as c:
+        c.execute(
+            "INSERT INTO jobs (id, filename, size_bytes, created_at, status) VALUES (?,?,?,?, 'processing')",
+            (job_id, file.filename or "video", src.stat().st_size, time.time()),
+        )
+    threading.Thread(target=process_job, args=(job_id, src), daemon=True).start()
+    return {"id": job_id}
+
+
+@app.get("/api/jobs")
+def list_jobs(q: str = ""):
+    with db() as c:
+        rows = c.execute(
+            "SELECT j.*, (SELECT COALESCE(SUM(downloads),0) FROM frames f WHERE f.job_id=j.id) AS downloads "
+            "FROM jobs j WHERE j.filename LIKE ? ORDER BY created_at DESC",
+            (f"%{q}%",),
+        ).fetchall()
+    return [job_dict(r) for r in rows]
+
+
+@app.get("/api/jobs/{job_id}")
+def get_job(job_id: str):
+    with db() as c:
+        row = c.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
+        if not row:
+            raise HTTPException(404, "Not found")
+        frames = c.execute("SELECT * FROM frames WHERE job_id=? ORDER BY idx", (job_id,)).fetchall()
+    return job_dict(row, frames)
+
+
+@app.delete("/api/jobs/{job_id}")
+def delete_job(job_id: str):
+    if not re.fullmatch(r"[0-9a-f]{12}", job_id):
+        raise HTTPException(400, "Bad id")
+    with db() as c:
+        c.execute("DELETE FROM frames WHERE job_id=?", (job_id,))
+        c.execute("DELETE FROM jobs WHERE id=?", (job_id,))
+    shutil.rmtree(JOBS_DIR / job_id, ignore_errors=True)
+    return {"ok": True}
+
+
+def _frame_path(job_id: str, idx: int, thumb: bool = False) -> Path:
+    if not re.fullmatch(r"[0-9a-f]{12}", job_id) or not (1 <= idx <= 99):
+        raise HTTPException(400, "Bad request")
+    p = JOBS_DIR / job_id / (f"frame_{idx:02d}_thumb.jpg" if thumb else f"frame_{idx:02d}.png")
+    if not p.exists():
+        raise HTTPException(404, "Frame not found")
+    return p
+
+
+def _download_name(job_id: str, idx: int) -> str:
+    with db() as c:
+        j = c.execute("SELECT filename FROM jobs WHERE id=?", (job_id,)).fetchone()
+        f = c.execute("SELECT frame_number FROM frames WHERE job_id=? AND idx=?", (job_id, idx)).fetchone()
+    stem = re.sub(r"[^\w.-]+", "_", Path(j["filename"]).stem if j else job_id)[:80]
+    tag = f"frame{f['frame_number']}" if f and f["frame_number"] else f"last{FRAME_COUNT - idx + 1}"
+    return f"{stem}_{tag}.png"
+
+
+def _mark_downloaded(job_id: str, idxs: list[int]):
+    with db() as c:
+        c.executemany(
+            "UPDATE frames SET downloads=downloads+1, last_download=? WHERE job_id=? AND idx=?",
+            [(time.time(), job_id, i) for i in idxs],
+        )
+
+
+@app.get("/api/jobs/{job_id}/thumb")
+def job_thumb(job_id: str):
+    if not re.fullmatch(r"[0-9a-f]{12}", job_id):
+        raise HTTPException(400, "Bad id")
+    thumbs = sorted((JOBS_DIR / job_id).glob("frame_*_thumb.jpg"))
+    if not thumbs:
+        raise HTTPException(404, "No frames")
+    return FileResponse(thumbs[-1], headers={"Cache-Control": "private, max-age=86400"})
+
+
+@app.get("/api/jobs/{job_id}/frames/{idx}/thumb")
+def frame_thumb(job_id: str, idx: int):
+    return FileResponse(_frame_path(job_id, idx, thumb=True), headers={"Cache-Control": "private, max-age=86400"})
+
+
+@app.get("/api/jobs/{job_id}/frames/{idx}")
+def frame_full(job_id: str, idx: int, download: bool = False):
+    p = _frame_path(job_id, idx)
+    if download:
+        _mark_downloaded(job_id, [idx])
+        return FileResponse(p, media_type="image/png", filename=_download_name(job_id, idx))
+    return FileResponse(p, media_type="image/png")
+
+
+@app.get("/api/jobs/{job_id}/zip")
+def frames_zip(job_id: str, idx: str):
+    idxs = sorted({int(i) for i in idx.split(",") if i.strip().isdigit()})
+    if not idxs:
+        raise HTTPException(400, "No frames selected")
+    paths = [(i, _frame_path(job_id, i)) for i in idxs]
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_STORED) as z:  # PNGs are already compressed
+        for i, p in paths:
+            z.write(p, _download_name(job_id, i))
+    _mark_downloaded(job_id, idxs)
+    buf.seek(0)
+    name = _download_name(job_id, idxs[0]).rsplit("_", 1)[0] + "_frames.zip"
+    return StreamingResponse(buf, media_type="application/zip",
+                             headers={"Content-Disposition": f'attachment; filename="{name}"'})
+
+
+@app.get("/healthz")
+def health():
+    return {"ok": True}
+
+
+@app.get("/")
+def index():
+    return FileResponse(STATIC / "index.html")
+
+
+@app.get("/favicon.svg")
+def favicon():
+    return FileResponse(STATIC / "favicon.svg", media_type="image/svg+xml")
+
+
+app.mount("/static", StaticFiles(directory=STATIC), name="static")

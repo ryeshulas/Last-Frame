@@ -1,0 +1,74 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LastFrame — Enter PIN</title>
+<link rel="icon" href="/favicon.svg">
+<style>
+  :root { --bg:#0f1115; --panel:#181b22; --line:#2a2f3a; --text:#e7e9ee; --muted:#8b93a3; --accent:#f5a524; --bad:#f0616d; }
+  * { box-sizing: border-box; }
+  body { margin:0; min-height:100vh; display:grid; place-items:center; background:var(--bg); color:var(--text);
+         font: 15px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  .card { background:var(--panel); border:1px solid var(--line); border-radius:16px; padding:36px 32px; width:min(360px, 92vw); text-align:center; }
+  h1 { margin:0 0 4px; font-size:22px; letter-spacing:.2px; }
+  h1 span { color:var(--accent); }
+  p { margin:0 0 24px; color:var(--muted); }
+  .pins { display:flex; gap:12px; justify-content:center; margin-bottom:18px; }
+  .pins input { width:56px; height:64px; text-align:center; font-size:28px; border-radius:12px; border:1px solid var(--line);
+                background:#11141a; color:var(--text); outline:none; caret-color:var(--accent); -webkit-text-security:disc; }
+  .pins input:focus { border-color:var(--accent); box-shadow:0 0 0 3px #f5a52433; }
+  .msg { min-height:20px; color:var(--bad); font-size:14px; }
+  .shake { animation: shake .35s; }
+  @keyframes shake { 20%,60%{transform:translateX(-6px)} 40%,80%{transform:translateX(6px)} }
+</style>
+</head>
+<body>
+  <form class="card" id="f" autocomplete="off">
+    <h1>Last<span>Frame</span></h1>
+    <p>Enter your 4-digit PIN</p>
+    <div class="pins" id="pins">
+      <input inputmode="numeric" maxlength="1" pattern="\d" aria-label="PIN digit 1" autofocus>
+      <input inputmode="numeric" maxlength="1" pattern="\d" aria-label="PIN digit 2">
+      <input inputmode="numeric" maxlength="1" pattern="\d" aria-label="PIN digit 3">
+      <input inputmode="numeric" maxlength="1" pattern="\d" aria-label="PIN digit 4">
+    </div>
+    <div class="msg" id="msg"></div>
+  </form>
+<script>
+const boxes = [...document.querySelectorAll('#pins input')];
+const msg = document.getElementById('msg');
+let busy = false;
+
+boxes.forEach((b, i) => {
+  b.addEventListener('input', () => {
+    b.value = b.value.replace(/\D/g, '').slice(-1);
+    if (b.value && i < 3) boxes[i + 1].focus();
+    if (boxes.every(x => x.value)) submit();
+  });
+  b.addEventListener('keydown', e => {
+    if (e.key === 'Backspace' && !b.value && i > 0) { boxes[i - 1].focus(); boxes[i - 1].value = ''; }
+  });
+  b.addEventListener('paste', e => {
+    const d = (e.clipboardData.getData('text') || '').replace(/\D/g, '').slice(0, 4);
+    if (d.length) { e.preventDefault(); d.split('').forEach((c, j) => boxes[j] && (boxes[j].value = c)); if (d.length === 4) submit(); }
+  });
+});
+
+async function submit() {
+  if (busy) return; busy = true;
+  const pin = boxes.map(b => b.value).join('');
+  try {
+    const r = await fetch('/api/login', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ pin }) });
+    if (r.ok) { location.href = '/'; return; }
+    const j = await r.json().catch(() => ({}));
+    msg.textContent = j.detail || 'Wrong PIN';
+  } catch { msg.textContent = 'Could not reach server'; }
+  const card = document.getElementById('f');
+  card.classList.remove('shake'); void card.offsetWidth; card.classList.add('shake');
+  boxes.forEach(b => b.value = ''); boxes[0].focus(); busy = false;
+}
+document.getElementById('f').addEventListener('submit', e => e.preventDefault());
+</script>
+</body>
+</html>

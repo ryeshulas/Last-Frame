@@ -1,0 +1,12 @@
+services:
+  lastframe:
+    image: ghcr.io/ryeshulas/last-frame:latest
+    pull_policy: always
+    # build: .              # uncomment (and remove the two lines above) to build locally instead
+    container_name: lastframe
+    restart: unless-stopped
+    ports:
+      - "8789:8080"
+    env_file: .env
+    volumes:
+      - ./data:/data          # history.db + extracted frames

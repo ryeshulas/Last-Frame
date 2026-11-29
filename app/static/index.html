@@ -1,0 +1,346 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LastFrame</title>
+<link rel="icon" href="/favicon.svg">
+<style>
+  :root { --bg:#0f1115; --panel:#181b22; --panel2:#1f232c; --line:#2a2f3a; --text:#e7e9ee; --muted:#8b93a3;
+          --accent:#f5a524; --accent-ink:#1a1204; --ok:#45c48a; --bad:#f0616d; --r:12px; }
+  * { box-sizing:border-box; }
+  html,body { margin:0; background:var(--bg); color:var(--text); font:14px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; }
+  button { font:inherit; cursor:pointer; border-radius:8px; border:1px solid var(--line); background:var(--panel2); color:var(--text); padding:7px 12px; }
+  button:hover { border-color:#3a4150; }
+  button.primary { background:var(--accent); color:var(--accent-ink); border-color:var(--accent); font-weight:600; }
+  button.primary:disabled { opacity:.4; cursor:not-allowed; }
+  button.ghost { background:transparent; border-color:transparent; color:var(--muted); }
+  button.ghost:hover { color:var(--text); }
+  header { display:flex; align-items:center; justify-content:space-between; padding:14px 22px; border-bottom:1px solid var(--line); }
+  header h1 { margin:0; font-size:18px; }
+  header h1 span { color:var(--accent); }
+  .layout { display:grid; grid-template-columns: 1fr 340px; min-height:calc(100vh - 57px); }
+  main { padding:22px; min-width:0; }
+  aside { border-left:1px solid var(--line); background:var(--panel); display:flex; flex-direction:column; min-height:0; max-height:calc(100vh - 57px); position:sticky; top:0; }
+  @media (max-width: 900px) { .layout { grid-template-columns:1fr; } aside { border-left:0; border-top:1px solid var(--line); max-height:none; position:static; } }
+
+  /* drop zone */
+  #drop { border:2px dashed var(--line); border-radius:16px; padding:34px 20px; text-align:center; background:var(--panel);
+          transition:.15s; cursor:pointer; }
+  #drop.over { border-color:var(--accent); background:#f5a52410; }
+  #drop .big { font-size:17px; font-weight:600; margin-bottom:4px; }
+  #drop .sub { color:var(--muted); }
+  #queue { margin-top:12px; display:flex; flex-direction:column; gap:8px; }
+  .qitem { background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:10px 12px; }
+  .qitem .row { display:flex; justify-content:space-between; gap:10px; }
+  .qitem .name { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .bar { height:4px; background:var(--line); border-radius:4px; margin-top:8px; overflow:hidden; }
+  .bar > i { display:block; height:100%; width:0; background:var(--accent); transition:width .2s; }
+  .bar.indet > i { width:30%; animation:indet 1.1s infinite ease-in-out; }
+  @keyframes indet { from{margin-left:-30%} to{margin-left:100%} }
+
+  /* job view */
+  #job { margin-top:22px; }
+  .jobhead { display:flex; flex-wrap:wrap; align-items:flex-end; justify-content:space-between; gap:12px; margin-bottom:14px; }
+  .jobhead h2 { margin:0 0 4px; font-size:17px; word-break:break-all; }
+  .meta { color:var(--muted); display:flex; flex-wrap:wrap; gap:4px 14px; }
+  .actions { display:flex; gap:8px; flex-wrap:wrap; }
+  .grid { display:grid; grid-template-columns:repeat(auto-fill, minmax(210px, 1fr)); gap:14px; }
+  .frame { position:relative; background:var(--panel); border:2px solid var(--line); border-radius:var(--r); overflow:hidden; cursor:pointer; transition:.12s; user-select:none; }
+  .frame:hover { border-color:#3a4150; }
+  .frame.sel { border-color:var(--accent); box-shadow:0 0 0 3px #f5a52433; }
+  .frame img { display:block; width:100%; aspect-ratio:16/9; object-fit:contain; background:#000; }
+  .frame .cap { display:flex; justify-content:space-between; align-items:center; padding:7px 10px; font-size:12.5px; }
+  .frame .cap b { font-weight:600; }
+  .frame .cap .t { color:var(--muted); }
+  .check { position:absolute; top:8px; left:8px; width:22px; height:22px; border-radius:6px; background:#000a; border:2px solid #fff8; display:grid; place-items:center; }
+  .frame.sel .check { background:var(--accent); border-color:var(--accent); }
+  .frame.sel .check::after { content:""; width:6px; height:11px; border:solid var(--accent-ink); border-width:0 2.5px 2.5px 0; transform:rotate(45deg) translate(-1px,-1px); }
+  .zoom { position:absolute; top:8px; right:8px; background:#000a; border:0; color:#fff; padding:3px 8px; font-size:12px; opacity:0; transition:.12s; }
+  .frame:hover .zoom { opacity:1; }
+  .dl-badge { position:absolute; bottom:38px; right:8px; background:#45c48add; color:#062; font-size:11px; font-weight:700; padding:2px 7px; border-radius:20px; }
+  .last-tag { position:absolute; top:8px; left:38px; background:var(--accent); color:var(--accent-ink); font-size:11px; font-weight:700; padding:2px 7px; border-radius:20px; }
+  .empty { color:var(--muted); text-align:center; padding:40px 10px; }
+  .err { background:#f0616d18; border:1px solid #f0616d55; color:#ffb3ba; padding:12px 14px; border-radius:10px; white-space:pre-wrap; font-size:13px; }
+
+  /* history */
+  aside .h { padding:16px 16px 10px; border-bottom:1px solid var(--line); }
+  aside .h h3 { margin:0 0 10px; font-size:14px; text-transform:uppercase; letter-spacing:.8px; color:var(--muted); }
+  aside input { width:100%; padding:8px 10px; border-radius:8px; border:1px solid var(--line); background:#11141a; color:var(--text); outline:none; }
+  aside input:focus { border-color:var(--accent); }
+  #history { overflow:auto; flex:1; padding:8px; }
+  .hitem { display:flex; gap:10px; padding:8px; border-radius:10px; cursor:pointer; align-items:center; }
+  .hitem:hover { background:var(--panel2); }
+  .hitem.active { background:var(--panel2); outline:1px solid var(--accent); }
+  .hitem img, .hitem .ph { width:72px; height:42px; object-fit:cover; border-radius:6px; background:#000; flex:none; }
+  .hitem .ph { display:grid; place-items:center; color:var(--muted); font-size:11px; }
+  .hitem .info { min-width:0; flex:1; }
+  .hitem .fn { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; font-weight:500; }
+  .hitem .sm { color:var(--muted); font-size:12px; }
+  .hitem .del { opacity:0; padding:4px 7px; }
+  .hitem:hover .del { opacity:1; }
+  .pill { display:inline-block; font-size:11px; padding:0 6px; border-radius:10px; border:1px solid var(--line); margin-left:4px; }
+  .pill.ok { color:var(--ok); border-color:#45c48a55; }
+  .pill.bad { color:var(--bad); border-color:#f0616d55; }
+
+  /* lightbox */
+  #lb { position:fixed; inset:0; background:#000e; display:none; z-index:50; flex-direction:column; }
+  #lb.open { display:flex; }
+  #lb .top { display:flex; justify-content:space-between; align-items:center; padding:12px 18px; gap:10px; }
+  #lb .stage { flex:1; display:grid; place-items:center; min-height:0; padding:0 60px 18px; position:relative; }
+  #lb img { max-width:100%; max-height:100%; object-fit:contain; }
+  #lb .nav { position:absolute; top:50%; transform:translateY(-50%); font-size:26px; padding:8px 14px; background:#0008; }
+  #lb .prev { left:10px; } #lb .next { right:10px; }
+  .toast { position:fixed; bottom:20px; left:50%; transform:translateX(-50%); background:var(--panel2); border:1px solid var(--line); padding:10px 16px; border-radius:10px; z-index:60; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Last<span>Frame</span></h1>
+  <button class="ghost" id="logout">Lock</button>
+</header>
+
+<div class="layout">
+  <main>
+    <div id="drop" tabindex="0">
+      <div class="big">Drop videos here</div>
+      <div class="sub">or click to choose · MP4, MOV, MKV, WebM, AVI, M4V, MTS, WMV, FLV, GIF… anything ffmpeg can read</div>
+      <input type="file" id="picker" accept="video/*,.mkv,.mts,.m2ts,.ts,.flv,.wmv,.webm,.gif,.3gp,.vob,.mxf" multiple hidden>
+    </div>
+    <div id="queue"></div>
+    <section id="job"><div class="empty">Drop a video to grab its last 10 frames, or pick one from history.</div></section>
+  </main>
+
+  <aside>
+    <div class="h">
+      <h3>History</h3>
+      <input id="search" placeholder="Search filenames…" type="search">
+    </div>
+    <div id="history"></div>
+  </aside>
+</div>
+
+<div id="lb">
+  <div class="top">
+    <div id="lbcap"></div>
+    <div class="actions">
+      <button id="lbsel">Select</button>
+      <button class="primary" id="lbdl">Download PNG</button>
+      <button id="lbclose">Close ✕</button>
+    </div>
+  </div>
+  <div class="stage">
+    <button class="nav prev" id="lbprev">‹</button>
+    <img id="lbimg" alt="">
+    <button class="nav next" id="lbnext">›</button>
+  </div>
+</div>
+
+<script>
+const $ = s => document.querySelector(s);
+const api = async (url, opts) => {
+  const r = await fetch(url, opts);
+  if (r.status === 401) { location.href = '/login'; throw new Error('auth'); }
+  if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || r.statusText);
+  return r.json();
+};
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const fmtBytes = b => { if (!b) return '—'; const u=['B','KB','MB','GB','TB']; let i=0; while (b>=1024&&i<4){b/=1024;i++;} return b.toFixed(i?1:0)+' '+u[i]; };
+const fmtDur = s => { if (s==null) return '—'; const h=Math.floor(s/3600), m=Math.floor(s%3600/60), x=(s%60).toFixed(2).padStart(5,'0'); return (h?h+':'+String(m).padStart(2,'0'):m)+':'+x; };
+const fmtDate = t => new Date(t*1000).toLocaleString([], { dateStyle:'medium', timeStyle:'short' });
+function toast(m) { const d=document.createElement('div'); d.className='toast'; d.textContent=m; document.body.appendChild(d); setTimeout(()=>d.remove(), 2600); }
+
+let current = null;          // job object being shown
+let selected = new Set();
+let lbIndex = 0;
+
+/* ---------- upload ---------- */
+const drop = $('#drop'), picker = $('#picker');
+drop.addEventListener('click', () => picker.click());
+drop.addEventListener('keydown', e => (e.key === 'Enter' || e.key === ' ') && picker.click());
+picker.addEventListener('change', () => { enqueue([...picker.files]); picker.value = ''; });
+['dragenter','dragover'].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.add('over'); }));
+['dragleave','drop'].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.remove('over'); }));
+drop.addEventListener('drop', e => enqueue([...e.dataTransfer.files]));
+// allow dropping anywhere on the page
+window.addEventListener('dragover', e => e.preventDefault());
+window.addEventListener('drop', e => { if (!drop.contains(e.target)) { e.preventDefault(); enqueue([...e.dataTransfer.files]); } });
+
+const pending = []; let uploading = false;
+function enqueue(files) {
+  files.filter(f => f.size > 0).forEach(f => {
+    const el = document.createElement('div'); el.className = 'qitem';
+    el.innerHTML = `<div class="row"><span class="name">${esc(f.name)}</span><span class="st">Waiting · ${fmtBytes(f.size)}</span></div><div class="bar"><i></i></div>`;
+    $('#queue').appendChild(el);
+    pending.push({ f, el });
+  });
+  pump();
+}
+async function pump() {
+  if (uploading || !pending.length) return;
+  uploading = true;
+  const { f, el } = pending.shift();
+  const st = el.querySelector('.st'), bar = el.querySelector('.bar'), fill = bar.querySelector('i');
+  try {
+    const { id } = await new Promise((res, rej) => {
+      const xhr = new XMLHttpRequest(), fd = new FormData();
+      fd.append('file', f);
+      xhr.open('POST', '/api/upload');
+      xhr.upload.onprogress = e => { if (e.lengthComputable) { const p = e.loaded / e.total * 100; fill.style.width = p + '%'; st.textContent = `Uploading ${p.toFixed(0)}%`; } };
+      xhr.onload = () => xhr.status === 401 ? (location.href='/login') : xhr.status < 300 ? res(JSON.parse(xhr.responseText)) : rej(new Error(xhr.responseText));
+      xhr.onerror = () => rej(new Error('Network error'));
+      xhr.send(fd);
+    });
+    st.textContent = 'Extracting frames…'; bar.classList.add('indet');
+    loadHistory();
+    const job = await waitFor(id);
+    bar.classList.remove('indet');
+    if (job.status === 'done') { st.textContent = 'Done'; fill.style.width = '100%'; fill.style.background = 'var(--ok)'; showJob(job); setTimeout(() => el.remove(), 2500); }
+    else { st.textContent = 'Failed'; fill.style.width = '100%'; fill.style.background = 'var(--bad)'; showJob(job); }
+  } catch (e) {
+    if (e.message !== 'auth') { st.textContent = 'Upload failed'; fill.style.background = 'var(--bad)'; fill.style.width='100%'; }
+  }
+  uploading = false; loadHistory(); pump();
+}
+async function waitFor(id) {
+  for (;;) {
+    const j = await api('/api/jobs/' + id);
+    if (j.status !== 'processing') return j;
+    await new Promise(r => setTimeout(r, 1000));
+  }
+}
+
+/* ---------- job view ---------- */
+function showJob(job) {
+  current = job; selected = new Set();
+  const sec = $('#job');
+  const meta = [
+    job.width ? `${job.width}×${job.height}` : null,
+    job.codec ? job.codec.toUpperCase() : null,
+    job.fps ? `${job.fps} fps` : null,
+    job.duration ? fmtDur(job.duration) : null,
+    job.total_frames ? `${job.total_frames.toLocaleString()} frames` : null,
+    fmtBytes(job.size_bytes),
+    fmtDate(job.created_at),
+  ].filter(Boolean).map(m => `<span>${esc(m)}</span>`).join('');
+  if (job.status === 'processing') {
+    sec.innerHTML = `<div class="jobhead"><div><h2>${esc(job.filename)}</h2><div class="meta">${meta}</div></div></div><div class="empty">Still extracting frames…</div>`;
+    waitFor(job.id).then(j => { if (current && current.id === j.id) showJob(j); loadHistory(); });
+    return;
+  }
+  if (job.status === 'error') {
+    sec.innerHTML = `<div class="jobhead"><div><h2>${esc(job.filename)}</h2><div class="meta">${meta}</div></div></div><div class="err">${esc(job.error || 'Unknown error')}</div>`;
+    markActive(); return;
+  }
+  const n = job.frames.length;
+  sec.innerHTML = `
+    <div class="jobhead">
+      <div><h2>${esc(job.filename)}</h2><div class="meta">${meta}</div></div>
+      <div class="actions">
+        <button id="selall">Select all</button>
+        <button class="primary" id="dlsel" disabled>Download selected</button>
+      </div>
+    </div>
+    <div class="grid">${job.frames.map((f, i) => `
+      <div class="frame" data-idx="${f.idx}" data-i="${i}">
+        <div class="check"></div>
+        ${f.idx === n ? '<span class="last-tag">LAST</span>' : ''}
+        <button class="zoom" data-zoom="${i}">View ⤢</button>
+        ${f.downloads ? `<span class="dl-badge" title="Downloaded ${f.downloads}× — last ${esc(fmtDate(f.last_download))}">↓ ${f.downloads}</span>` : ''}
+        <img loading="lazy" src="/api/jobs/${job.id}/frames/${f.idx}/thumb" alt="Frame ${f.idx}">
+        <div class="cap"><b>${f.idx === n ? 'Last frame' : `Last − ${n - f.idx}`}</b>
+          <span class="t">${f.frame_number ? '#' + f.frame_number.toLocaleString() + ' · ' : ''}${f.pts != null ? fmtDur(f.pts) : ''}</span></div>
+      </div>`).join('')}
+    </div>`;
+  sec.querySelectorAll('.frame').forEach(el => el.addEventListener('click', e => {
+    const z = e.target.closest('[data-zoom]');
+    if (z) { e.stopPropagation(); openLb(+z.dataset.zoom); return; }
+    toggle(+el.dataset.idx);
+  }));
+  sec.querySelectorAll('.frame').forEach(el => el.addEventListener('dblclick', () => openLb(+el.dataset.i)));
+  $('#selall').onclick = () => { const all = selected.size === n; selected = new Set(all ? [] : job.frames.map(f => f.idx)); paintSel(); };
+  $('#dlsel').onclick = downloadSelected;
+  paintSel(); markActive();
+}
+function toggle(idx) { selected.has(idx) ? selected.delete(idx) : selected.add(idx); paintSel(); }
+function paintSel() {
+  document.querySelectorAll('.frame').forEach(el => el.classList.toggle('sel', selected.has(+el.dataset.idx)));
+  const b = $('#dlsel'); if (!b) return;
+  b.disabled = !selected.size;
+  b.textContent = selected.size > 1 ? `Download ${selected.size} frames (.zip)` : selected.size === 1 ? 'Download frame (.png)' : 'Download selected';
+  $('#selall').textContent = current && selected.size === current.frames.length ? 'Clear selection' : 'Select all';
+}
+function trigger(url) { const a = document.createElement('a'); a.href = url; a.download = ''; document.body.appendChild(a); a.click(); a.remove(); }
+function downloadSelected() {
+  const ids = [...selected].sort((a, b) => a - b);
+  if (!ids.length) return;
+  trigger(ids.length === 1 ? `/api/jobs/${current.id}/frames/${ids[0]}?download=1` : `/api/jobs/${current.id}/zip?idx=${ids.join(',')}`);
+  setTimeout(refreshCurrent, 800);
+}
+async function refreshCurrent() {
+  if (!current) return;
+  const keep = new Set(selected);
+  const j = await api('/api/jobs/' + current.id); showJob(j); selected = keep; paintSel(); loadHistory();
+}
+
+/* ---------- lightbox ---------- */
+function openLb(i) { lbIndex = i; $('#lb').classList.add('open'); paintLb(); }
+function paintLb() {
+  const f = current.frames[lbIndex], n = current.frames.length;
+  $('#lbimg').src = `/api/jobs/${current.id}/frames/${f.idx}`;
+  $('#lbcap').innerHTML = `<b>${f.idx === n ? 'Last frame' : 'Last − ' + (n - f.idx)}</b> <span style="color:var(--muted)">${f.frame_number ? '· #' + f.frame_number.toLocaleString() : ''} ${f.pts != null ? '· ' + fmtDur(f.pts) : ''} · ${lbIndex + 1}/${n}</span>`;
+  $('#lbsel').textContent = selected.has(f.idx) ? 'Selected ✓' : 'Select';
+}
+$('#lbclose').onclick = () => $('#lb').classList.remove('open');
+$('#lbprev').onclick = () => { lbIndex = (lbIndex - 1 + current.frames.length) % current.frames.length; paintLb(); };
+$('#lbnext').onclick = () => { lbIndex = (lbIndex + 1) % current.frames.length; paintLb(); };
+$('#lbsel').onclick = () => { toggle(current.frames[lbIndex].idx); paintLb(); };
+$('#lbdl').onclick = () => { trigger(`/api/jobs/${current.id}/frames/${current.frames[lbIndex].idx}?download=1`); setTimeout(refreshCurrent, 800); };
+document.addEventListener('keydown', e => {
+  if (!$('#lb').classList.contains('open')) return;
+  if (e.key === 'Escape') $('#lbclose').click();
+  if (e.key === 'ArrowLeft') $('#lbprev').click();
+  if (e.key === 'ArrowRight') $('#lbnext').click();
+  if (e.key === ' ') { e.preventDefault(); $('#lbsel').click(); }
+});
+
+/* ---------- history ---------- */
+let searchT;
+$('#search').addEventListener('input', () => { clearTimeout(searchT); searchT = setTimeout(loadHistory, 200); });
+async function loadHistory() {
+  const rows = await api('/api/jobs?q=' + encodeURIComponent($('#search').value.trim()));
+  const h = $('#history');
+  if (!rows.length) { h.innerHTML = `<div class="empty">${$('#search').value ? 'No matches' : 'Nothing yet'}</div>`; return; }
+  h.innerHTML = rows.map(r => `
+    <div class="hitem" data-id="${r.id}">
+      ${r.status === 'done' ? `<img loading="lazy" src="/api/jobs/${r.id}/thumb" onerror="this.outerHTML='<div class=ph>—</div>'" alt="">` : `<div class="ph">${r.status === 'error' ? 'error' : '…'}</div>`}
+      <div class="info">
+        <div class="fn" title="${esc(r.filename)}">${esc(r.filename)}</div>
+        <div class="sm">${esc(fmtDate(r.created_at))}
+          ${r.status === 'error' ? '<span class="pill bad">failed</span>' : ''}
+          ${r.status === 'processing' ? '<span class="pill">working</span>' : ''}
+          ${r.downloads ? `<span class="pill ok">↓ ${r.downloads}</span>` : ''}</div>
+      </div>
+      <button class="ghost del" title="Delete from history" data-del="${r.id}">✕</button>
+    </div>`).join('');
+  h.querySelectorAll('.hitem').forEach(el => el.addEventListener('click', async e => {
+    const d = e.target.closest('[data-del]');
+    if (d) {
+      e.stopPropagation();
+      if (!confirm('Delete this entry and its saved frames?')) return;
+      await api('/api/jobs/' + d.dataset.del, { method: 'DELETE' });
+      if (current && current.id === d.dataset.del) { current = null; $('#job').innerHTML = '<div class="empty">Deleted.</div>'; }
+      loadHistory(); return;
+    }
+    showJob(await api('/api/jobs/' + el.dataset.id));
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }));
+  markActive();
+}
+function markActive() { document.querySelectorAll('.hitem').forEach(el => el.classList.toggle('active', !!current && el.dataset.id === current.id)); }
+
+$('#logout').onclick = async () => { await fetch('/api/logout', { method: 'POST' }); location.href = '/login'; };
+loadHistory();
+</script>
+</body>
+</html>
