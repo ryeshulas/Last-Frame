@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.3.1 — 2026-11-28
+- Clear button is now a solid red button, same size and weight as Download
+
 ## 1.3.0 — 2026-11-28
 - **Clear** button (or press `C`) removes the displayed frames from the screen; the video stays in History
 - App version shown in the header (hover for the exact build) and on the PIN screen

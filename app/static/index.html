@@ -14,6 +14,8 @@
   button:hover { border-color:#3a4150; }
   button.primary { background:var(--accent); color:var(--accent-ink); border-color:var(--accent); font-weight:600; }
   button.primary:disabled { opacity:.4; cursor:not-allowed; }
+  button.clearbtn { background:#e5484d; border-color:#e5484d; color:#fff; font-weight:600; }
+  button.clearbtn:hover { background:#f2555a; border-color:#f2555a; }
   button.ghost { background:transparent; border-color:transparent; color:var(--muted); }
   button.ghost:hover { color:var(--text); }
   header { display:flex; align-items:center; justify-content:space-between; padding:14px 22px; border-bottom:1px solid var(--line); }
@@ -242,7 +244,7 @@ function showJob(job) {
     return;
   }
   if (job.status === 'error') {
-    sec.innerHTML = `<div class="jobhead"><div><h2>${esc(job.filename)}</h2><div class="meta">${meta}</div></div><div class="actions"><button class="ghost clearbtn" title="Clear from screen (C) — stays in History">✕ Clear</button></div></div><div class="err">${esc(job.error || 'Unknown error')}</div>`;
+    sec.innerHTML = `<div class="jobhead"><div><h2>${esc(job.filename)}</h2><div class="meta">${meta}</div></div><div class="actions"><button class="clearbtn" title="Clear from screen (C) — stays in History">✕ Clear</button></div></div><div class="err">${esc(job.error || 'Unknown error')}</div>`;
     markActive(); return;
   }
   const n = job.frames.length;
@@ -250,7 +252,7 @@ function showJob(job) {
     <div class="jobhead">
       <div><h2>${esc(job.filename)}</h2><div class="meta">${meta}</div></div>
       <div class="actions">
-        <button class="ghost clearbtn" title="Clear from screen (C) — stays in History">✕ Clear</button>
+        <button class="clearbtn" title="Clear from screen (C) — stays in History">✕ Clear</button>
         <button id="selall">Select all</button>
         <button class="primary" id="dlsel" disabled>Download selected</button>
       </div>
