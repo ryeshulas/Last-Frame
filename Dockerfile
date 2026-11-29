@@ -8,7 +8,11 @@ WORKDIR /srv
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
+COPY VERSION ./
 COPY app ./app
+
+ARG BUILD=""
+ENV BUILD=$BUILD
 
 ENV DATA_DIR=/data \
     PYTHONUNBUFFERED=1 \

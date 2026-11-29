@@ -68,6 +68,9 @@ if not SECRET_KEY:
 signer = URLSafeTimedSerializer(SECRET_KEY, salt="lastframe-session")
 
 STATIC = Path(__file__).parent / "static"
+_vfile = Path(__file__).parent.parent / "VERSION"
+VERSION = _vfile.read_text().strip() if _vfile.exists() else "dev"
+BUILD = os.environ.get("BUILD", "").strip()[:7]
 app = FastAPI(title="LastFrame", docs_url=None, redoc_url=None, openapi_url=None)
 
 # ---------------------------------------------------------------- database
@@ -138,7 +141,7 @@ def is_authed(request: Request) -> bool:
         return False
 
 
-OPEN_PATHS = {"/login", "/api/login", "/favicon.svg", "/healthz"}
+OPEN_PATHS = {"/login", "/api/login", "/api/version", "/favicon.svg", "/healthz"}
 
 
 @app.middleware("http")
@@ -434,6 +437,11 @@ def frames_zip(job_id: str, idx: str):
     name = _download_name(job_id, idxs[0]).rsplit("_", 1)[0] + "_frames.zip"
     return StreamingResponse(buf, media_type="application/zip",
                              headers={"Content-Disposition": f'attachment; filename="{name}"'})
+
+
+@app.get("/api/version")
+def version():
+    return {"version": VERSION, "build": BUILD}
 
 
 @app.get("/healthz")

@@ -50,6 +50,10 @@ client_max_body_size 0;
 proxy_request_buffering off;
 ```
 
+## Version
+
+The version (from `VERSION`) shows next to the logo and on the PIN screen; hover it to see the exact build (git commit). Each push to `main` also tags the image with that version, e.g. `ghcr.io/ryeshulas/last-frame:1.3.0`. See `CHANGELOG.md`.
+
 ## Updating
 
 Push to `main`, wait for the **Build & publish image** action to finish, then redeploy the stack (Dockhand: redeploy / pull). `pull_policy: always` fetches the new image. Tag a release like `v1.0.0` to also publish a pinned `:1.0.0` tag.

@@ -19,6 +19,8 @@
   header { display:flex; align-items:center; justify-content:space-between; padding:14px 22px; border-bottom:1px solid var(--line); }
   header h1 { margin:0; font-size:18px; }
   header h1 span { color:var(--accent); }
+  .brand { display:flex; align-items:baseline; gap:10px; }
+  #version { font-size:11.5px; color:var(--muted); font-variant-numeric:tabular-nums; cursor:default; }
   header .right { display:flex; gap:6px; align-items:center; }
   main { padding:22px; max-width:1800px; margin:0 auto; }
   /* history drawer: hidden by default, slides in from the right */
@@ -103,7 +105,7 @@
 </head>
 <body>
 <header>
-  <h1>Last<span>Frame</span></h1>
+  <div class="brand"><h1>Last<span>Frame</span></h1><span id="version"></span></div>
   <div class="right">
     <button id="histbtn" title="History (H)">☰ History</button>
     <button class="ghost" id="logout">Lock</button>
@@ -378,6 +380,10 @@ document.addEventListener('keydown', e => {
 
 $('#logout').onclick = async () => { await fetch('/api/logout', { method: 'POST' }); location.href = '/login'; };
 loadHistory();
+fetch('/api/version').then(r => r.json()).then(v => {
+  const el = $('#version'); el.textContent = 'v' + v.version;
+  el.title = v.build ? `Build ${v.build}` : 'Local build';
+}).catch(() => {});
 </script>
 </body>
 </html>
