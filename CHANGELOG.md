@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.4.0 — 2026-12-05
+- Each frame has its own **↓ Download** button (full-resolution PNG); download count badge moved next to the timestamp
+
 ## 1.3.1 — 2026-11-28
 - Clear button is now a solid red button, same size and weight as Download
 

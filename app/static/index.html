@@ -69,7 +69,11 @@
   .frame.sel .check::after { content:""; width:6px; height:11px; border:solid var(--accent-ink); border-width:0 2.5px 2.5px 0; transform:rotate(45deg) translate(-1px,-1px); }
   .zoom { position:absolute; top:8px; right:8px; background:#000a; border:0; color:#fff; padding:3px 8px; font-size:12px; opacity:0; transition:.12s; }
   .frame:hover .zoom { opacity:1; }
-  .dl-badge { position:absolute; bottom:38px; right:8px; background:#45c48add; color:#062; font-size:11px; font-weight:700; padding:2px 7px; border-radius:20px; }
+  .dl-badge { display:inline-block; margin-left:6px; background:#45c48a; color:#062; font-size:11px; font-weight:700; padding:1px 7px; border-radius:20px; }
+  .frame .cap { gap:10px; padding:8px 10px; }
+  .capinfo { display:flex; flex-direction:column; min-width:0; }
+  button.dlone { padding:6px 12px; font-size:13px; white-space:nowrap; flex:none; }
+  button.dlone:hover { filter:brightness(1.08); }
   .last-tag { position:absolute; top:8px; left:38px; background:var(--accent); color:var(--accent-ink); font-size:11px; font-weight:700; padding:2px 7px; border-radius:20px; }
   .empty { color:var(--muted); text-align:center; padding:40px 10px; }
   .err { background:#f0616d18; border:1px solid #f0616d55; color:#ffb3ba; padding:12px 14px; border-radius:10px; white-space:pre-wrap; font-size:13px; }
@@ -262,18 +266,23 @@ function showJob(job) {
         <div class="check"></div>
         ${f.idx === n ? '<span class="last-tag">LAST</span>' : ''}
         <button class="zoom" data-zoom="${i}">View ⤢</button>
-        ${f.downloads ? `<span class="dl-badge" title="Downloaded ${f.downloads}× — last ${esc(fmtDate(f.last_download))}">↓ ${f.downloads}</span>` : ''}
         <img loading="lazy" src="/api/jobs/${job.id}/frames/${f.idx}/thumb" alt="Frame ${f.idx}">
-        <div class="cap"><b>${f.idx === n ? 'Last frame' : `Last − ${n - f.idx}`}</b>
-          <span class="t">${f.frame_number ? '#' + f.frame_number.toLocaleString() + ' · ' : ''}${f.pts != null ? fmtDur(f.pts) : ''}</span></div>
+        <div class="cap">
+          <div class="capinfo"><b>${f.idx === n ? 'Last frame' : `Last − ${n - f.idx}`}</b>
+            <span class="t">${f.frame_number ? '#' + f.frame_number.toLocaleString() + ' · ' : ''}${f.pts != null ? fmtDur(f.pts) : ''}
+            ${f.downloads ? `<span class="dl-badge" title="Downloaded ${f.downloads}× — last ${esc(fmtDate(f.last_download))}">↓ ${f.downloads}</span>` : ''}</span></div>
+          <button class="primary dlone" data-dl="${f.idx}" title="Download this frame as PNG">↓ Download</button>
+        </div>
       </div>`).join('')}
     </div>`;
   sec.querySelectorAll('.frame').forEach(el => el.addEventListener('click', e => {
+    const d = e.target.closest('[data-dl]');
+    if (d) { e.stopPropagation(); trigger(`/api/jobs/${job.id}/frames/${d.dataset.dl}?download=1`); setTimeout(refreshCurrent, 800); return; }
     const z = e.target.closest('[data-zoom]');
     if (z) { e.stopPropagation(); openLb(+z.dataset.zoom); return; }
     toggle(+el.dataset.idx);
   }));
-  sec.querySelectorAll('.frame').forEach(el => el.addEventListener('dblclick', () => openLb(+el.dataset.i)));
+  sec.querySelectorAll('.frame').forEach(el => el.addEventListener('dblclick', e => { if (!e.target.closest('button')) openLb(+el.dataset.i); }));
   $('#selall').onclick = () => { const all = selected.size === n; selected = new Set(all ? [] : job.frames.map(f => f.idx)); paintSel(); };
   $('#dlsel').onclick = downloadSelected;
   paintSel(); markActive();
