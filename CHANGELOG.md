@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.4.1 — 2026-12-08
+- **Fix:** videos that don't report a duration (common with browser/screen recordings, some WebM/MKV) could make frame extraction retry forever, pinning ~2 CPU cores. The search is now capped and falls back to one full decode.
+- ffmpeg runs at lower priority (`nice`) and is limited to 2 threads by default (`FFMPEG_THREADS`); each run is stopped after 15 min (`FFMPEG_TIMEOUT`)
+
 ## 1.4.0 — 2026-12-05
 - Each frame has its own **↓ Download** button (full-resolution PNG); download count badge moved next to the timestamp
 

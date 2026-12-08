@@ -207,7 +207,7 @@ def logout():
 def probe(path: Path) -> dict:
     out = subprocess.run(
         ["ffprobe", "-v", "error", "-select_streams", "v:0",
-         "-show_entries", "stream=codec_name,width,height,avg_frame_rate,r_frame_rate,nb_frames:format=duration",
+         "-show_entries", "stream=codec_name,width,height,avg_frame_rate,r_frame_rate,nb_frames,duration:format=duration",
          "-of", "json", str(path)],
         capture_output=True, text=True, timeout=120,
     )
@@ -226,7 +226,7 @@ def probe(path: Path) -> dict:
             return 0.0
 
     fps = rate(s.get("avg_frame_rate", "0/0")) or rate(s.get("r_frame_rate", "0/0"))
-    duration = float(info.get("format", {}).get("duration") or 0)
+    duration = float(info.get("format", {}).get("duration") or s.get("duration") or 0)
     nb = s.get("nb_frames")
     return {
         "codec": s.get("codec_name"),
@@ -241,22 +241,36 @@ def probe(path: Path) -> dict:
 PTS_RE = re.compile(r"pts_time:\s*(-?[\d.]+)")
 
 
+MAX_TRIES = 4  # tail-window growth steps before decoding the whole file
+FFMPEG_THREADS = os.environ.get("FFMPEG_THREADS", "2")
+FFMPEG_TIMEOUT = int(os.environ.get("FFMPEG_TIMEOUT", "900"))  # seconds per ffmpeg run
+
+
 def _tail_args(src: Path, window: float | None) -> list[str]:
     # -sseof seeks relative to end of file; None = decode the whole video
     seek = ["-sseof", f"-{window:.3f}"] if window else []
-    return ["ffmpeg", "-hide_banner", "-nostdin", "-v", "info", *seek, "-copyts", "-i", str(src)]
+    return ["nice", "-n", "10", "ffmpeg", "-hide_banner", "-nostdin", "-v", "info",
+            "-threads", FFMPEG_THREADS, *seek, "-copyts", "-i", str(src)]
+
+
+def _ffmpeg(args: list[str]) -> subprocess.CompletedProcess:
+    try:
+        return subprocess.run(args, capture_output=True, text=True, timeout=FFMPEG_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        raise RuntimeError(f"ffmpeg took longer than {FFMPEG_TIMEOUT}s on this video and was stopped")
 
 
 def extract_last_frames(src: Path, out_dir: Path, duration: float | None, fps: float | None) -> list[float]:
     """Return pts of the last FRAME_COUNT frames, written as frame_01.png .. frame_NN.png."""
     # Pass 1: find a tail window that contains at least FRAME_COUNT frames (decode only, no writes).
+    # Window grows 2s -> 6s -> 18s ... ; after MAX_TRIES (or once it covers the whole video)
+    # we fall back to decoding the entire file once. Never loops forever, even when the
+    # container doesn't report a duration.
     window = max(2.0, (FRAME_COUNT * 3) / fps) if fps else 2.0
-    while True:
-        use_window = window if (duration is None or window < duration) else None
-        r = subprocess.run(
-            _tail_args(src, use_window) + ["-map", "0:v:0", "-vf", "showinfo", "-f", "null", "-"],
-            capture_output=True, text=True, timeout=1800,
-        )
+    for attempt in range(MAX_TRIES + 1):
+        last_try = attempt == MAX_TRIES
+        use_window = None if (last_try or (duration and window >= duration)) else window
+        r = _ffmpeg(_tail_args(src, use_window) + ["-map", "0:v:0", "-vf", "showinfo", "-f", "null", "-"])
         pts = [float(m) for m in PTS_RE.findall(r.stderr)]
         if len(pts) >= FRAME_COUNT or use_window is None:
             break
@@ -266,13 +280,10 @@ def extract_last_frames(src: Path, out_dir: Path, duration: float | None, fps: f
 
     # Pass 2: same seek, keep only the final N decoded frames.
     skip = max(0, len(pts) - FRAME_COUNT)
-    r = subprocess.run(
-        _tail_args(src, use_window) + [
-            "-map", "0:v:0", "-vf", f"select='gte(n\\,{skip})',showinfo",
-            "-fps_mode", "passthrough", "-start_number", "1", str(out_dir / "frame_%02d.png"),
-        ],
-        capture_output=True, text=True, timeout=1800,
-    )
+    r = _ffmpeg(_tail_args(src, use_window) + [
+        "-map", "0:v:0", "-vf", f"select='gte(n\\,{skip})',showinfo",
+        "-fps_mode", "passthrough", "-start_number", "1", str(out_dir / "frame_%02d.png"),
+    ])
     kept = [float(m) for m in PTS_RE.findall(r.stderr)]
     files = sorted(out_dir.glob("frame_*.png"))
     if not files:
