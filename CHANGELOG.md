@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.7.0 — 2026-12-23
+- **Size buttons (S / M / L)** next to the frame controls: Small is the previous size (~3 per row), Medium ~2 per row, Large one full-width frame per row (shown at full resolution). Remembered like the other settings
+
 ## 1.6.0 — 2026-12-23
 - **First or last frames:** a First / Last switch next to the frame count. Each upload now captures both the first 12 and last 12 frames, so switching is instant — including for History entries processed from now on (older ones only have last frames)
 - The choice is remembered on the server, like the frame count

@@ -526,6 +526,15 @@ def _frame_part() -> str:
     return row["value"] if row and row["value"] in PARTS else "last"
 
 
+CARD_SIZES = ("small", "medium", "large")
+
+
+def _card_size() -> str:
+    with db() as c:
+        row = c.execute("SELECT value FROM settings WHERE key='card_size'").fetchone()
+    return row["value"] if row and row["value"] in CARD_SIZES else "small"
+
+
 def _set(key: str, value: str):
     with db() as c:
         c.execute("INSERT INTO settings (key, value) VALUES (?, ?) "
@@ -534,13 +543,17 @@ def _set(key: str, value: str):
 
 @app.get("/api/settings")
 def get_settings():
-    return {"frames_shown": _frames_shown(), "frame_part": _frame_part(),
+    return {"frames_shown": _frames_shown(), "frame_part": _frame_part(), "card_size": _card_size(),
             "min": FRAMES_SHOWN_MIN, "max": FRAMES_SHOWN_MAX, "default": FRAMES_SHOWN_DEFAULT}
 
 
 @app.put("/api/settings")
 async def put_settings(request: Request):
     body = await request.json()
+    if "card_size" in body:
+        if body["card_size"] not in CARD_SIZES:
+            raise HTTPException(400, "card_size must be small, medium or large")
+        _set("card_size", body["card_size"])
     if "frame_part" in body:
         _set("frame_part", _part(str(body["frame_part"])))
     if "frames_shown" not in body:

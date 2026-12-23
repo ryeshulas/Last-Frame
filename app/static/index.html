@@ -72,7 +72,14 @@
   .jobhead h2 { margin:0 0 4px; font-size:17px; word-break:break-all; }
   .meta { color:var(--muted); display:flex; flex-wrap:wrap; gap:4px 14px; }
   .actions { display:flex; gap:8px; flex-wrap:wrap; }
-  .grid { display:grid; grid-template-columns:repeat(auto-fill, minmax(min(400px, 100%), 1fr)); gap:16px; }
+  .grid { display:grid; grid-template-columns:repeat(auto-fill, minmax(min(var(--card-min, 400px), 100%), 1fr)); gap:16px; }
+  body.size-small  { --card-min: 400px; }
+  body.size-medium { --card-min: 640px; }
+  body.size-large  { --card-min: 100%; }
+  body.size-large .frame .cap { padding:10px 14px; font-size:14px; }
+  .sizepick { display:flex; align-items:center; gap:10px; margin-left:auto; }
+  .sizepick label { font-weight:600; }
+  .sizepick .seg button { padding:7px 14px; min-width:40px; }
   .frame { position:relative; background:var(--panel); border:2px solid var(--line); border-radius:var(--r); overflow:hidden; cursor:pointer; transition:.12s; user-select:none; }
   .frame:hover { border-color:#3a4150; }
   .frame.sel { border-color:var(--accent); box-shadow:0 0 0 3px #f5a52433; }
@@ -125,7 +132,7 @@
   .toast { position:fixed; bottom:20px; left:50%; transform:translateX(-50%); background:var(--panel2); border:1px solid var(--line); padding:10px 16px; border-radius:10px; z-index:60; }
 </style>
 </head>
-<body>
+<body class="size-small">
 <header>
   <div class="brand"><h1>Last<span>Frame</span></h1><span id="version"></span></div>
   <div class="right">
@@ -151,6 +158,14 @@
       <label for="framecount">frames</label>
       <span class="hint">3–12 · blank = 5 · remembered</span>
       <span class="saved" id="countsaved"></span>
+      <div class="sizepick">
+        <label>Size</label>
+        <div class="seg" id="sizeseg" role="radiogroup" aria-label="Frame size">
+          <button type="button" data-size="small" role="radio" title="Small — about 3 per row">S</button>
+          <button type="button" data-size="medium" role="radio" title="Medium — about 2 per row">M</button>
+          <button type="button" data-size="large" role="radio" title="Large — one full-width frame per row">L</button>
+        </div>
+      </div>
     </div>
     <div id="queue"></div>
     <section id="job"><div class="empty">Drop a video to grab its first or last frames, or open History to revisit one.</div></section>
@@ -257,7 +272,7 @@ async function waitFor(id) {
 }
 
 /* ---------- job view ---------- */
-let framesShown = 5, framePart = 'last', currentRaw = null;
+let framesShown = 5, framePart = 'last', cardSize = 'small', currentRaw = null;
 // URL for one frame of the current part
 const fUrl = (id, idx, { thumb = false, dl = false, part = framePart } = {}) =>
   `/api/jobs/${id}/frames/${idx}${thumb ? '/thumb' : ''}?part=${part}${dl ? '&download=1' : ''}`;
@@ -314,7 +329,7 @@ function showJob(job, keepSel) {
         <div class="check"></div>
         ${f.idx === tagIdx ? (job.part === 'first' ? '<span class="last-tag first-tag">FIRST</span>' : '<span class="last-tag">LAST</span>') : ''}
         <button class="zoom" data-zoom="${i}">View ⤢</button>
-        <img loading="lazy" src="${fUrl(job.id, f.idx, { thumb: true })}" alt="Frame ${f.idx}">
+        <img loading="lazy" src="${fUrl(job.id, f.idx, { thumb: cardSize !== 'large' })}" alt="Frame ${f.idx}">
         <div class="cap">
           <div class="capinfo"><b>${frameLabel(f, job)}</b>
             <span class="t">${f.frame_number ? '#' + f.frame_number.toLocaleString() + ' · ' : ''}${f.pts != null ? fmtDur(f.pts) : ''}
@@ -446,6 +461,7 @@ async function loadSettings() {
     const st = await api('/api/settings');
     framesShown = st.frames_shown; countIn.value = st.frames_shown;
     framePart = st.frame_part || 'last'; paintPart();
+    applySize(st.card_size || 'small', false);
   } catch {}
 }
 let countT;
@@ -463,6 +479,24 @@ async function saveCount() {
     if (currentRaw && currentRaw.status === 'done') showJob(currentRaw, selected);
   } catch (e) { if (e.message !== 'auth') toast(e.message); }
 }
+function applySize(size, rerender = true) {
+  const changedRes = (size === 'large') !== (cardSize === 'large');
+  cardSize = size;
+  document.body.classList.remove('size-small', 'size-medium', 'size-large');
+  document.body.classList.add('size-' + size);
+  document.querySelectorAll('#sizeseg button').forEach(b => {
+    const on = b.dataset.size === size; b.classList.toggle('on', on); b.setAttribute('aria-checked', on);
+  });
+  // switching to/from Large swaps preview images for full-resolution ones
+  if (rerender && changedRes && currentRaw && currentRaw.status === 'done') showJob(currentRaw, selected);
+}
+document.querySelectorAll('#sizeseg button').forEach(b => b.addEventListener('click', async () => {
+  if (b.dataset.size === cardSize) return;
+  applySize(b.dataset.size);
+  try {
+    await api('/api/settings', { method:'PUT', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ card_size: cardSize }) });
+  } catch (e) { if (e.message !== 'auth') toast(e.message); }
+}));
 function paintPart() {
   document.querySelectorAll('#partseg button').forEach(b => {
     const on = b.dataset.part === framePart; b.classList.toggle('on', on); b.setAttribute('aria-checked', on);
