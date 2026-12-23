@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.5.0 — 2026-12-23
+- **Frames to show** box under the drop area: pick 3–12 (blank = 5). It's saved on the server, so it sticks across browsers and devices until you change it
+- The app now always extracts the last 12 frames, so changing the number instantly re-shows the current video — no re-upload needed (older videos have 10)
+- `FRAME_COUNT` env var removed (replaced by the in-app setting)
+
 ## 1.4.1 — 2026-12-08
 - **Fix:** videos that don't report a duration (common with browser/screen recordings, some WebM/MKV) could make frame extraction retry forever, pinning ~2 CPU cores. The search is now capped and falls back to one full decode.
 - ffmpeg runs at lower priority (`nice`) and is limited to 2 threads by default (`FFMPEG_THREADS`); each run is stopped after 15 min (`FFMPEG_TIMEOUT`)

@@ -1,4 +1,4 @@
-"""LastFrame — drop a video, grab one of its last 10 frames.
+"""LastFrame — drop a video, grab one of its last frames (3–12, default 5).
 
 Single-container FastAPI app. ffmpeg does the decoding, SQLite keeps history,
 a 4-digit PIN (from the PIN env var) guards everything.
@@ -39,7 +39,8 @@ def _load_pin() -> tuple[str, str]:
 
 
 PIN, PIN_SOURCE = _load_pin()
-FRAME_COUNT = int(os.environ.get("FRAME_COUNT", "10"))
+EXTRACT_COUNT = 12          # always extract this many; the UI shows the last N (3..12)
+FRAMES_SHOWN_DEFAULT, FRAMES_SHOWN_MIN, FRAMES_SHOWN_MAX = 5, 3, EXTRACT_COUNT
 KEEP_VIDEOS = os.environ.get("KEEP_VIDEOS", "false").lower() in ("1", "true", "yes")
 SESSION_HOURS = float(os.environ.get("SESSION_HOURS", "12"))
 MAX_ATTEMPTS = int(os.environ.get("MAX_PIN_ATTEMPTS", "5"))
@@ -101,6 +102,10 @@ with db() as c:
             fps REAL,
             codec TEXT,
             total_frames INTEGER
+        );
+        CREATE TABLE IF NOT EXISTS settings (
+            key TEXT PRIMARY KEY,
+            value TEXT NOT NULL
         );
         CREATE TABLE IF NOT EXISTS frames (
             job_id TEXT NOT NULL,
@@ -261,25 +266,25 @@ def _ffmpeg(args: list[str]) -> subprocess.CompletedProcess:
 
 
 def extract_last_frames(src: Path, out_dir: Path, duration: float | None, fps: float | None) -> list[float]:
-    """Return pts of the last FRAME_COUNT frames, written as frame_01.png .. frame_NN.png."""
-    # Pass 1: find a tail window that contains at least FRAME_COUNT frames (decode only, no writes).
+    """Return pts of the last EXTRACT_COUNT frames, written as frame_01.png .. frame_NN.png."""
+    # Pass 1: find a tail window that contains at least EXTRACT_COUNT frames (decode only, no writes).
     # Window grows 2s -> 6s -> 18s ... ; after MAX_TRIES (or once it covers the whole video)
     # we fall back to decoding the entire file once. Never loops forever, even when the
     # container doesn't report a duration.
-    window = max(2.0, (FRAME_COUNT * 3) / fps) if fps else 2.0
+    window = max(2.0, (EXTRACT_COUNT * 3) / fps) if fps else 2.0
     for attempt in range(MAX_TRIES + 1):
         last_try = attempt == MAX_TRIES
         use_window = None if (last_try or (duration and window >= duration)) else window
         r = _ffmpeg(_tail_args(src, use_window) + ["-map", "0:v:0", "-vf", "showinfo", "-f", "null", "-"])
         pts = [float(m) for m in PTS_RE.findall(r.stderr)]
-        if len(pts) >= FRAME_COUNT or use_window is None:
+        if len(pts) >= EXTRACT_COUNT or use_window is None:
             break
         window *= 3
     if not pts:
         raise RuntimeError("ffmpeg could not decode any frames:\n" + r.stderr[-800:])
 
     # Pass 2: same seek, keep only the final N decoded frames.
-    skip = max(0, len(pts) - FRAME_COUNT)
+    skip = max(0, len(pts) - EXTRACT_COUNT)
     r = _ffmpeg(_tail_args(src, use_window) + [
         "-map", "0:v:0", "-vf", f"select='gte(n\\,{skip})',showinfo",
         "-fps_mode", "passthrough", "-start_number", "1", str(out_dir / "frame_%02d.png"),
@@ -396,8 +401,9 @@ def _download_name(job_id: str, idx: int) -> str:
     with db() as c:
         j = c.execute("SELECT filename FROM jobs WHERE id=?", (job_id,)).fetchone()
         f = c.execute("SELECT frame_number FROM frames WHERE job_id=? AND idx=?", (job_id, idx)).fetchone()
+        last = c.execute("SELECT MAX(idx) AS m FROM frames WHERE job_id=?", (job_id,)).fetchone()["m"] or idx
     stem = re.sub(r"[^\w.-]+", "_", Path(j["filename"]).stem if j else job_id)[:80]
-    tag = f"frame{f['frame_number']}" if f and f["frame_number"] else f"last{FRAME_COUNT - idx + 1}"
+    tag = f"frame{f['frame_number']}" if f and f["frame_number"] else f"last{last - idx + 1}"
     return f"{stem}_{tag}.png"
 
 
@@ -448,6 +454,41 @@ def frames_zip(job_id: str, idx: str):
     name = _download_name(job_id, idxs[0]).rsplit("_", 1)[0] + "_frames.zip"
     return StreamingResponse(buf, media_type="application/zip",
                              headers={"Content-Disposition": f'attachment; filename="{name}"'})
+
+
+def _frames_shown() -> int:
+    with db() as c:
+        row = c.execute("SELECT value FROM settings WHERE key='frames_shown'").fetchone()
+    try:
+        v = int(row["value"]) if row else FRAMES_SHOWN_DEFAULT
+    except ValueError:
+        v = FRAMES_SHOWN_DEFAULT
+    return min(FRAMES_SHOWN_MAX, max(FRAMES_SHOWN_MIN, v))
+
+
+@app.get("/api/settings")
+def get_settings():
+    return {"frames_shown": _frames_shown(), "min": FRAMES_SHOWN_MIN, "max": FRAMES_SHOWN_MAX,
+            "default": FRAMES_SHOWN_DEFAULT}
+
+
+@app.put("/api/settings")
+async def put_settings(request: Request):
+    body = await request.json()
+    raw = body.get("frames_shown")
+    if raw in (None, ""):
+        v = FRAMES_SHOWN_DEFAULT                      # blank = back to the default
+    else:
+        try:
+            v = int(raw)
+        except (TypeError, ValueError):
+            raise HTTPException(400, "frames_shown must be a whole number")
+        if not FRAMES_SHOWN_MIN <= v <= FRAMES_SHOWN_MAX:
+            raise HTTPException(400, f"frames_shown must be {FRAMES_SHOWN_MIN}–{FRAMES_SHOWN_MAX}")
+    with db() as c:
+        c.execute("INSERT INTO settings (key, value) VALUES ('frames_shown', ?) "
+                  "ON CONFLICT(key) DO UPDATE SET value=excluded.value", (str(v),))
+    return get_settings()
 
 
 @app.get("/api/version")

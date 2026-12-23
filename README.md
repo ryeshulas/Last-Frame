@@ -1,6 +1,6 @@
 # LastFrame
 
-Drop a video in the browser and get its **last 10 frames** as full-resolution PNGs. Pick the ones you want, then download one as a PNG or several as a ZIP. Everything runs locally in one container, behind a 4-digit PIN.
+Drop a video in the browser and get its **last frames** (3–12, set in the app; default 5) as full-resolution PNGs. Pick the ones you want, then download one as a PNG or several as a ZIP. Everything runs locally in one container, behind a 4-digit PIN.
 
 - **Any format ffmpeg reads:** MP4, MOV, MKV, WebM, AVI, M4V, MTS/M2TS, WMV, FLV, 3GP, GIF and more. Rotation metadata from phones is applied automatically.
 - **Exact frames:** it decodes only the tail of the video, finds the true final frames and exports them losslessly. Each frame shows its frame number and timestamp.
@@ -27,7 +27,6 @@ Data (the SQLite history plus the extracted frames) lives in `./data`. Uploaded 
 | Var | Default | |
 |---|---|---|
 | `PIN` | — | **Required**, exactly 4 digits |
-| `FRAME_COUNT` | `10` | Frames to pull from the end |
 | `KEEP_VIDEOS` | `false` | Keep the source video next to its frames |
 | `SESSION_HOURS` | `12` | Login lifetime |
 | `MAX_PIN_ATTEMPTS` / `LOCKOUT_SECONDS` | `5` / `300` | Brute-force protection |
