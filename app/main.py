@@ -1,4 +1,4 @@
-"""LastFrame — drop a video, grab one of its last frames (3–12, default 5).
+"""LastFrame — drop a video, grab one of its first or last frames (3–12, default 5).
 
 Single-container FastAPI app. ffmpeg does the decoding, SQLite keeps history,
 a 4-digit PIN (from the PIN env var) guards everything.
@@ -107,17 +107,28 @@ with db() as c:
             key TEXT PRIMARY KEY,
             value TEXT NOT NULL
         );
-        CREATE TABLE IF NOT EXISTS frames (
-            job_id TEXT NOT NULL,
-            idx INTEGER NOT NULL,          -- 1..N, N = very last frame
-            pts REAL,
-            frame_number INTEGER,          -- estimated position in the video
-            downloads INTEGER DEFAULT 0,
-            last_download REAL,
-            PRIMARY KEY (job_id, idx)
-        );
         """
     )
+    _FRAMES_SQL = """
+        CREATE TABLE frames (
+            job_id TEXT NOT NULL,
+            part TEXT NOT NULL DEFAULT 'last', -- 'last' (idx N = very last frame) | 'first' (idx 1 = first frame)
+            idx INTEGER NOT NULL,
+            pts REAL,
+            frame_number INTEGER,          -- position in the video (1-based)
+            downloads INTEGER DEFAULT 0,
+            last_download REAL,
+            PRIMARY KEY (job_id, part, idx)
+        )"""
+    cols = [r[1] for r in c.execute("PRAGMA table_info(frames)")]
+    if not cols:
+        c.execute(_FRAMES_SQL)
+    elif "part" not in cols:  # migrate pre-1.6 databases: existing rows are last frames
+        c.execute("ALTER TABLE frames RENAME TO frames_old")
+        c.execute(_FRAMES_SQL)
+        c.execute("INSERT INTO frames (job_id, part, idx, pts, frame_number, downloads, last_download) "
+                  "SELECT job_id, 'last', idx, pts, frame_number, downloads, last_download FROM frames_old")
+        c.execute("DROP TABLE frames_old")
     # anything left "processing" from a crash/restart can't finish now
     c.execute("UPDATE jobs SET status='error', error='Interrupted by restart' WHERE status='processing'")
 
@@ -293,11 +304,30 @@ def extract_last_frames(src: Path, out_dir: Path, duration: float | None, fps: f
     files = sorted(out_dir.glob("frame_*.png"))
     if not files:
         raise RuntimeError("Frame export failed:\n" + r.stderr[-800:])
-    for f in files:  # small JPEG previews for the grid
+    _make_thumbs(files)
+    return kept[: len(files)] if len(kept) >= len(files) else pts[skip:skip + len(files)]
+
+
+def _make_thumbs(files: list[Path]):
+    for f in files:  # JPEG previews for the grid
         with Image.open(f) as im:
             im.thumbnail((1280, 1280))
             im.convert("RGB").save(f.with_name(f.stem + "_thumb.jpg"), quality=82)
-    return kept[: len(files)] if len(kept) >= len(files) else pts[skip:skip + len(files)]
+
+
+def extract_first_frames(src: Path, out_dir: Path) -> list[float]:
+    """Return pts of the first EXTRACT_COUNT frames, written as first_01.png .. first_NN.png.
+    Cheap: ffmpeg stops after EXTRACT_COUNT decoded frames."""
+    r = _ffmpeg(_tail_args(src, None) + [
+        "-map", "0:v:0", "-vf", "showinfo", "-frames:v", str(EXTRACT_COUNT),
+        "-fps_mode", "passthrough", "-start_number", "1", str(out_dir / "first_%02d.png"),
+    ])
+    files = sorted(out_dir.glob("first_[0-9][0-9].png"))
+    if not files:
+        raise RuntimeError("First-frame export failed:\n" + r.stderr[-800:])
+    _make_thumbs(files)
+    pts = [float(m) for m in PTS_RE.findall(r.stderr)]
+    return (pts + [None] * len(files))[: len(files)]
 
 
 def process_job(job_id: str, src: Path):
@@ -318,8 +348,18 @@ def process_job(job_id: str, src: Path):
                     fnum = meta["total_frames"] - (n - i)   # 1-based, last frame = total
                 elif meta["fps"] and pts is not None:
                     fnum = int(round(pts * meta["fps"])) + 1
-                c.execute("INSERT OR REPLACE INTO frames (job_id, idx, pts, frame_number) VALUES (?,?,?,?)",
+                c.execute("INSERT OR REPLACE INTO frames (job_id, part, idx, pts, frame_number) VALUES (?,'last',?,?,?)",
                           (job_id, i, pts, fnum))
+        # first frames: nice-to-have; a failure here doesn't fail the job
+        try:
+            first = extract_first_frames(src, out_dir)
+            with db() as c:
+                for i, pts in enumerate(first, start=1):
+                    c.execute("INSERT OR REPLACE INTO frames (job_id, part, idx, pts, frame_number) VALUES (?,'first',?,?,?)",
+                              (job_id, i, pts, i))
+        except Exception as e:  # noqa: BLE001
+            print(f"[lastframe] first frames failed for {job_id}: {e}", flush=True)
+        with db() as c:
             c.execute("UPDATE jobs SET status='done' WHERE id=?", (job_id,))
     except Exception as e:  # noqa: BLE001
         with db() as c:
@@ -333,7 +373,8 @@ def process_job(job_id: str, src: Path):
 def job_dict(row, frames=None) -> dict:
     d = dict(row)
     if frames is not None:
-        d["frames"] = [dict(f) for f in frames]
+        d["frames"] = [dict(f) for f in frames if f["part"] == "last"]
+        d["first_frames"] = [dict(f) for f in frames if f["part"] == "first"]
     d["video_kept"] = any((JOBS_DIR / row["id"]).glob("source.*"))
     return d
 
@@ -373,7 +414,7 @@ def get_job(job_id: str):
         row = c.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
         if not row:
             raise HTTPException(404, "Not found")
-        frames = c.execute("SELECT * FROM frames WHERE job_id=? ORDER BY idx", (job_id,)).fetchall()
+        frames = c.execute("SELECT * FROM frames WHERE job_id=? ORDER BY part, idx", (job_id,)).fetchall()
     return job_dict(row, frames)
 
 
@@ -388,30 +429,43 @@ def delete_job(job_id: str):
     return {"ok": True}
 
 
-def _frame_path(job_id: str, idx: int, thumb: bool = False) -> Path:
+PARTS = {"last": "frame", "first": "first"}  # part -> file prefix
+
+
+def _part(part: str) -> str:
+    if part not in PARTS:
+        raise HTTPException(400, "part must be 'first' or 'last'")
+    return part
+
+
+def _frame_path(job_id: str, idx: int, thumb: bool = False, part: str = "last") -> Path:
     if not re.fullmatch(r"[0-9a-f]{12}", job_id) or not (1 <= idx <= 99):
         raise HTTPException(400, "Bad request")
-    p = JOBS_DIR / job_id / (f"frame_{idx:02d}_thumb.jpg" if thumb else f"frame_{idx:02d}.png")
+    pre = PARTS[_part(part)]
+    p = JOBS_DIR / job_id / (f"{pre}_{idx:02d}_thumb.jpg" if thumb else f"{pre}_{idx:02d}.png")
     if not p.exists():
         raise HTTPException(404, "Frame not found")
     return p
 
 
-def _download_name(job_id: str, idx: int) -> str:
+def _download_name(job_id: str, idx: int, part: str = "last") -> str:
     with db() as c:
         j = c.execute("SELECT filename FROM jobs WHERE id=?", (job_id,)).fetchone()
-        f = c.execute("SELECT frame_number FROM frames WHERE job_id=? AND idx=?", (job_id, idx)).fetchone()
-        last = c.execute("SELECT MAX(idx) AS m FROM frames WHERE job_id=?", (job_id,)).fetchone()["m"] or idx
+        f = c.execute("SELECT frame_number FROM frames WHERE job_id=? AND part=? AND idx=?", (job_id, part, idx)).fetchone()
+        last = c.execute("SELECT MAX(idx) AS m FROM frames WHERE job_id=? AND part=?", (job_id, part)).fetchone()["m"] or idx
     stem = re.sub(r"[^\w.-]+", "_", Path(j["filename"]).stem if j else job_id)[:80]
-    tag = f"frame{f['frame_number']}" if f and f["frame_number"] else f"last{last - idx + 1}"
+    if f and f["frame_number"]:
+        tag = f"frame{f['frame_number']}"
+    else:
+        tag = f"first{idx}" if part == "first" else f"last{last - idx + 1}"
     return f"{stem}_{tag}.png"
 
 
-def _mark_downloaded(job_id: str, idxs: list[int]):
+def _mark_downloaded(job_id: str, idxs: list[int], part: str = "last"):
     with db() as c:
         c.executemany(
-            "UPDATE frames SET downloads=downloads+1, last_download=? WHERE job_id=? AND idx=?",
-            [(time.time(), job_id, i) for i in idxs],
+            "UPDATE frames SET downloads=downloads+1, last_download=? WHERE job_id=? AND part=? AND idx=?",
+            [(time.time(), job_id, part, i) for i in idxs],
         )
 
 
@@ -426,32 +480,32 @@ def job_thumb(job_id: str):
 
 
 @app.get("/api/jobs/{job_id}/frames/{idx}/thumb")
-def frame_thumb(job_id: str, idx: int):
-    return FileResponse(_frame_path(job_id, idx, thumb=True), headers={"Cache-Control": "private, max-age=86400"})
+def frame_thumb(job_id: str, idx: int, part: str = "last"):
+    return FileResponse(_frame_path(job_id, idx, thumb=True, part=part), headers={"Cache-Control": "private, max-age=86400"})
 
 
 @app.get("/api/jobs/{job_id}/frames/{idx}")
-def frame_full(job_id: str, idx: int, download: bool = False):
-    p = _frame_path(job_id, idx)
+def frame_full(job_id: str, idx: int, download: bool = False, part: str = "last"):
+    p = _frame_path(job_id, idx, part=part)
     if download:
-        _mark_downloaded(job_id, [idx])
-        return FileResponse(p, media_type="image/png", filename=_download_name(job_id, idx))
+        _mark_downloaded(job_id, [idx], part)
+        return FileResponse(p, media_type="image/png", filename=_download_name(job_id, idx, part))
     return FileResponse(p, media_type="image/png")
 
 
 @app.get("/api/jobs/{job_id}/zip")
-def frames_zip(job_id: str, idx: str):
+def frames_zip(job_id: str, idx: str, part: str = "last"):
     idxs = sorted({int(i) for i in idx.split(",") if i.strip().isdigit()})
     if not idxs:
         raise HTTPException(400, "No frames selected")
-    paths = [(i, _frame_path(job_id, i)) for i in idxs]
+    paths = [(i, _frame_path(job_id, i, part=part)) for i in idxs]
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_STORED) as z:  # PNGs are already compressed
         for i, p in paths:
-            z.write(p, _download_name(job_id, i))
-    _mark_downloaded(job_id, idxs)
+            z.write(p, _download_name(job_id, i, part))
+    _mark_downloaded(job_id, idxs, part)
     buf.seek(0)
-    name = _download_name(job_id, idxs[0]).rsplit("_", 1)[0] + "_frames.zip"
+    name = _download_name(job_id, idxs[0], part).rsplit("_", 1)[0] + f"_{part}_frames.zip"
     return StreamingResponse(buf, media_type="application/zip",
                              headers={"Content-Disposition": f'attachment; filename="{name}"'})
 
@@ -466,15 +520,31 @@ def _frames_shown() -> int:
     return min(FRAMES_SHOWN_MAX, max(FRAMES_SHOWN_MIN, v))
 
 
+def _frame_part() -> str:
+    with db() as c:
+        row = c.execute("SELECT value FROM settings WHERE key='frame_part'").fetchone()
+    return row["value"] if row and row["value"] in PARTS else "last"
+
+
+def _set(key: str, value: str):
+    with db() as c:
+        c.execute("INSERT INTO settings (key, value) VALUES (?, ?) "
+                  "ON CONFLICT(key) DO UPDATE SET value=excluded.value", (key, value))
+
+
 @app.get("/api/settings")
 def get_settings():
-    return {"frames_shown": _frames_shown(), "min": FRAMES_SHOWN_MIN, "max": FRAMES_SHOWN_MAX,
-            "default": FRAMES_SHOWN_DEFAULT}
+    return {"frames_shown": _frames_shown(), "frame_part": _frame_part(),
+            "min": FRAMES_SHOWN_MIN, "max": FRAMES_SHOWN_MAX, "default": FRAMES_SHOWN_DEFAULT}
 
 
 @app.put("/api/settings")
 async def put_settings(request: Request):
     body = await request.json()
+    if "frame_part" in body:
+        _set("frame_part", _part(str(body["frame_part"])))
+    if "frames_shown" not in body:
+        return get_settings()
     raw = body.get("frames_shown")
     if raw in (None, ""):
         v = FRAMES_SHOWN_DEFAULT                      # blank = back to the default
@@ -485,9 +555,7 @@ async def put_settings(request: Request):
             raise HTTPException(400, "frames_shown must be a whole number")
         if not FRAMES_SHOWN_MIN <= v <= FRAMES_SHOWN_MAX:
             raise HTTPException(400, f"frames_shown must be {FRAMES_SHOWN_MIN}–{FRAMES_SHOWN_MAX}")
-    with db() as c:
-        c.execute("INSERT INTO settings (key, value) VALUES ('frames_shown', ?) "
-                  "ON CONFLICT(key) DO UPDATE SET value=excluded.value", (str(v),))
+    _set("frames_shown", str(v))
     return get_settings()
 
 

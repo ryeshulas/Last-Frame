@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.6.0 — 2026-12-23
+- **First or last frames:** a First / Last switch next to the frame count. Each upload now captures both the first 12 and last 12 frames, so switching is instant — including for History entries processed from now on (older ones only have last frames)
+- The choice is remembered on the server, like the frame count
+- Frame labels, the FIRST/LAST tag, downloads, ZIPs and download counts all follow the chosen side
+
 ## 1.5.0 — 2026-12-23
 - **Frames to show** box under the drop area: pick 3–12 (blank = 5). It's saved on the server, so it sticks across browsers and devices until you change it
 - The app now always extracts the last 12 frames, so changing the number instantly re-shows the current video — no re-upload needed (older videos have 10)

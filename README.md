@@ -1,6 +1,6 @@
 # LastFrame
 
-Drop a video in the browser and get its **last frames** (3–12, set in the app; default 5) as full-resolution PNGs. Pick the ones you want, then download one as a PNG or several as a ZIP. Everything runs locally in one container, behind a 4-digit PIN.
+Drop a video in the browser and get its **first or last frames** (3–12, set in the app; default last 5) as full-resolution PNGs. Pick the ones you want, then download one as a PNG or several as a ZIP. Everything runs locally in one container, behind a 4-digit PIN.
 
 - **Any format ffmpeg reads:** MP4, MOV, MKV, WebM, AVI, M4V, MTS/M2TS, WMV, FLV, 3GP, GIF and more. Rotation metadata from phones is applied automatically.
 - **Exact frames:** it decodes only the tail of the video, finds the true final frames and exports them losslessly. Each frame shows its frame number and timestamp.

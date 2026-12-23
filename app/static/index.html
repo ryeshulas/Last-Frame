@@ -47,6 +47,13 @@
                     color:var(--text); font:inherit; font-size:15px; text-align:center; outline:none; }
   .countrow input:focus { border-color:var(--accent); box-shadow:0 0 0 3px #f5a52433; }
   .countrow input.bad { border-color:var(--bad); }
+  .seg { display:inline-flex; border:1px solid var(--line); border-radius:9px; overflow:hidden; background:#11141a; }
+  .seg button { border:0; border-radius:0; background:transparent; color:var(--muted); padding:7px 16px; font-weight:600; }
+  .seg button + button { border-left:1px solid var(--line); }
+  .seg button.on { background:var(--accent); color:var(--accent-ink); }
+  .seg button:not(.on):hover { color:var(--text); background:var(--panel2); }
+  .notice { color:var(--muted); background:var(--panel); border:1px dashed var(--line); border-radius:10px; padding:22px; text-align:center; }
+  .first-tag { background:#5aa9ff !important; color:#04121f !important; }
   .countrow .hint { color:var(--muted); font-size:12.5px; }
   .countrow .saved { color:var(--ok); font-size:12.5px; opacity:0; transition:opacity .2s; }
   .countrow .saved.show { opacity:1; }
@@ -135,13 +142,18 @@
       <input type="file" id="picker" accept="video/*,.mkv,.mts,.m2ts,.ts,.flv,.wmv,.webm,.gif,.3gp,.vob,.mxf" multiple hidden>
     </div>
     <div class="countrow">
-      <label for="framecount">Frames to show</label>
-      <input type="number" id="framecount" min="3" max="12" step="1" placeholder="5" inputmode="numeric">
-      <span class="hint">3–12 · leave blank for 5 · remembered</span>
+      <label>Show</label>
+      <div class="seg" id="partseg" role="radiogroup" aria-label="First or last frames">
+        <button type="button" data-part="first" role="radio">First</button>
+        <button type="button" data-part="last" role="radio">Last</button>
+      </div>
+      <input type="number" id="framecount" min="3" max="12" step="1" placeholder="5" inputmode="numeric" aria-label="Number of frames">
+      <label for="framecount">frames</label>
+      <span class="hint">3–12 · blank = 5 · remembered</span>
       <span class="saved" id="countsaved"></span>
     </div>
     <div id="queue"></div>
-    <section id="job"><div class="empty">Drop a video to grab its last frames, or open History to revisit one.</div></section>
+    <section id="job"><div class="empty">Drop a video to grab its first or last frames, or open History to revisit one.</div></section>
   </main>
 
   <div id="scrim"></div>
@@ -245,11 +257,21 @@ async function waitFor(id) {
 }
 
 /* ---------- job view ---------- */
-let framesShown = 5, currentRaw = null;
+let framesShown = 5, framePart = 'last', currentRaw = null;
+// URL for one frame of the current part
+const fUrl = (id, idx, { thumb = false, dl = false, part = framePart } = {}) =>
+  `/api/jobs/${id}/frames/${idx}${thumb ? '/thumb' : ''}?part=${part}${dl ? '&download=1' : ''}`;
+// "Last frame" / "Last − 3" / "First frame" / "First + 3"
+function frameLabel(f, job) {
+  if (job.part === 'first') return f.idx === 1 ? 'First frame' : `First + ${f.idx - 1}`;
+  return f.idx === job.lastIdx ? 'Last frame' : `Last − ${job.lastIdx - f.idx}`;
+}
 function showJob(job, keepSel) {
   currentRaw = job;
-  const all = job.frames || [];
-  current = { ...job, frames: all.slice(-framesShown), lastIdx: all.length ? all[all.length - 1].idx : 0 };
+  const isFirst = framePart === 'first';
+  const all = (isFirst ? job.first_frames : job.frames) || [];
+  current = { ...job, part: framePart, frames: isFirst ? all.slice(0, framesShown) : all.slice(-framesShown),
+              lastIdx: all.length ? all[all.length - 1].idx : 0 };
   job = current;
   const shownIdx = new Set(current.frames.map(f => f.idx));
   selected = keepSel ? new Set([...keepSel].filter(i => shownIdx.has(i))) : new Set();
@@ -273,6 +295,8 @@ function showJob(job, keepSel) {
     markActive(); return;
   }
   const n = job.lastIdx;
+  const tagIdx = job.part === 'first' ? 1 : n;
+  const noFrames = !job.frames.length;
   sec.innerHTML = `
     <div class="jobhead">
       <div><h2>${esc(job.filename)}</h2><div class="meta">${meta}</div></div>
@@ -282,14 +306,17 @@ function showJob(job, keepSel) {
         <button class="primary" id="dlsel" disabled>Download selected</button>
       </div>
     </div>
+    ${noFrames ? `<div class="notice">${job.part === 'first'
+        ? 'First frames weren’t captured for this video — it was processed before v1.6.0. Drop it in again to get them.'
+        : 'No frames saved for this video.'}</div>` : ''}
     <div class="grid">${job.frames.map((f, i) => `
       <div class="frame" data-idx="${f.idx}" data-i="${i}">
         <div class="check"></div>
-        ${f.idx === n ? '<span class="last-tag">LAST</span>' : ''}
+        ${f.idx === tagIdx ? (job.part === 'first' ? '<span class="last-tag first-tag">FIRST</span>' : '<span class="last-tag">LAST</span>') : ''}
         <button class="zoom" data-zoom="${i}">View ⤢</button>
-        <img loading="lazy" src="/api/jobs/${job.id}/frames/${f.idx}/thumb" alt="Frame ${f.idx}">
+        <img loading="lazy" src="${fUrl(job.id, f.idx, { thumb: true })}" alt="Frame ${f.idx}">
         <div class="cap">
-          <div class="capinfo"><b>${f.idx === n ? 'Last frame' : `Last − ${n - f.idx}`}</b>
+          <div class="capinfo"><b>${frameLabel(f, job)}</b>
             <span class="t">${f.frame_number ? '#' + f.frame_number.toLocaleString() + ' · ' : ''}${f.pts != null ? fmtDur(f.pts) : ''}
             ${f.downloads ? `<span class="dl-badge" title="Downloaded ${f.downloads}× — last ${esc(fmtDate(f.last_download))}">↓ ${f.downloads}</span>` : ''}</span></div>
           <button class="primary dlone" data-dl="${f.idx}" title="Download this frame as PNG">↓ Download</button>
@@ -298,7 +325,7 @@ function showJob(job, keepSel) {
     </div>`;
   sec.querySelectorAll('.frame').forEach(el => el.addEventListener('click', e => {
     const d = e.target.closest('[data-dl]');
-    if (d) { e.stopPropagation(); trigger(`/api/jobs/${job.id}/frames/${d.dataset.dl}?download=1`); setTimeout(refreshCurrent, 800); return; }
+    if (d) { e.stopPropagation(); trigger(fUrl(job.id, d.dataset.dl, { dl: true })); setTimeout(refreshCurrent, 800); return; }
     const z = e.target.closest('[data-zoom]');
     if (z) { e.stopPropagation(); openLb(+z.dataset.zoom); return; }
     toggle(+el.dataset.idx);
@@ -320,7 +347,7 @@ function trigger(url) { const a = document.createElement('a'); a.href = url; a.d
 function downloadSelected() {
   const ids = [...selected].sort((a, b) => a - b);
   if (!ids.length) return;
-  trigger(ids.length === 1 ? `/api/jobs/${current.id}/frames/${ids[0]}?download=1` : `/api/jobs/${current.id}/zip?idx=${ids.join(',')}`);
+  trigger(ids.length === 1 ? fUrl(current.id, ids[0], { dl: true }) : `/api/jobs/${current.id}/zip?idx=${ids.join(',')}&part=${current.part}`);
   setTimeout(refreshCurrent, 800);
 }
 async function refreshCurrent() {
@@ -332,16 +359,16 @@ async function refreshCurrent() {
 /* ---------- lightbox ---------- */
 function openLb(i) { lbIndex = i; $('#lb').classList.add('open'); paintLb(); }
 function paintLb() {
-  const f = current.frames[lbIndex], n = current.lastIdx, total = current.frames.length;
-  $('#lbimg').src = `/api/jobs/${current.id}/frames/${f.idx}`;
-  $('#lbcap').innerHTML = `<b>${f.idx === n ? 'Last frame' : 'Last − ' + (n - f.idx)}</b> <span style="color:var(--muted)">${f.frame_number ? '· #' + f.frame_number.toLocaleString() : ''} ${f.pts != null ? '· ' + fmtDur(f.pts) : ''} · ${lbIndex + 1}/${total}</span>`;
+  const f = current.frames[lbIndex], total = current.frames.length;
+  $('#lbimg').src = fUrl(current.id, f.idx);
+  $('#lbcap').innerHTML = `<b>${frameLabel(f, current)}</b> <span style="color:var(--muted)">${f.frame_number ? '· #' + f.frame_number.toLocaleString() : ''} ${f.pts != null ? '· ' + fmtDur(f.pts) : ''} · ${lbIndex + 1}/${total}</span>`;
   $('#lbsel').textContent = selected.has(f.idx) ? 'Selected ✓' : 'Select';
 }
 $('#lbclose').onclick = () => $('#lb').classList.remove('open');
 $('#lbprev').onclick = () => { lbIndex = (lbIndex - 1 + current.frames.length) % current.frames.length; paintLb(); };
 $('#lbnext').onclick = () => { lbIndex = (lbIndex + 1) % current.frames.length; paintLb(); };
 $('#lbsel').onclick = () => { toggle(current.frames[lbIndex].idx); paintLb(); };
-$('#lbdl').onclick = () => { trigger(`/api/jobs/${current.id}/frames/${current.frames[lbIndex].idx}?download=1`); setTimeout(refreshCurrent, 800); };
+$('#lbdl').onclick = () => { trigger(fUrl(current.id, current.frames[lbIndex].idx, { dl: true })); setTimeout(refreshCurrent, 800); };
 document.addEventListener('keydown', e => {
   if (!$('#lb').classList.contains('open')) return;
   if (e.key === 'Escape') $('#lbclose').click();
@@ -384,7 +411,7 @@ async function loadHistory() {
   }));
   markActive();
 }
-const EMPTY_MSG = '<div class="empty">Drop a video to grab its last frames, or open History to revisit one.</div>';
+const EMPTY_MSG = '<div class="empty">Drop a video to grab its first or last frames, or open History to revisit one.</div>';
 function clearView() {
   current = null; selected = new Set();
   $('#job').innerHTML = EMPTY_MSG;
@@ -415,7 +442,11 @@ loadHistory();
 /* ---------- frames-to-show setting (saved on the server) ---------- */
 const countIn = $('#framecount');
 async function loadSettings() {
-  try { const st = await api('/api/settings'); framesShown = st.frames_shown; countIn.value = st.frames_shown; } catch {}
+  try {
+    const st = await api('/api/settings');
+    framesShown = st.frames_shown; countIn.value = st.frames_shown;
+    framePart = st.frame_part || 'last'; paintPart();
+  } catch {}
 }
 let countT;
 async function saveCount() {
@@ -428,10 +459,25 @@ async function saveCount() {
   try {
     const st = await api('/api/settings', { method:'PUT', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ frames_shown: v }) });
     framesShown = st.frames_shown; countIn.value = framesShown;
-    const s = $('#countsaved'); s.textContent = `Saved · showing ${framesShown}`; s.classList.add('show'); setTimeout(() => s.classList.remove('show'), 1800);
+    flashSaved(`Saved · showing ${framePart} ${framesShown}`);
     if (currentRaw && currentRaw.status === 'done') showJob(currentRaw, selected);
   } catch (e) { if (e.message !== 'auth') toast(e.message); }
 }
+function paintPart() {
+  document.querySelectorAll('#partseg button').forEach(b => {
+    const on = b.dataset.part === framePart; b.classList.toggle('on', on); b.setAttribute('aria-checked', on);
+  });
+}
+function flashSaved(msg) { const s = $('#countsaved'); s.textContent = msg; s.classList.add('show'); setTimeout(() => s.classList.remove('show'), 1800); }
+document.querySelectorAll('#partseg button').forEach(b => b.addEventListener('click', async () => {
+  if (b.dataset.part === framePart) return;
+  framePart = b.dataset.part; paintPart();
+  if (currentRaw && currentRaw.status === 'done') showJob(currentRaw);   // different frames -> clear selection
+  try {
+    await api('/api/settings', { method:'PUT', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ frame_part: framePart }) });
+    flashSaved(`Saved · showing ${framePart} frames`);
+  } catch (e) { if (e.message !== 'auth') toast(e.message); }
+}));
 countIn.addEventListener('input', () => { clearTimeout(countT); countT = setTimeout(saveCount, 600); });
 countIn.addEventListener('change', saveCount);
 countIn.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); countIn.blur(); saveCount(); } });
